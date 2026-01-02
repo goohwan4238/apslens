@@ -1,0 +1,29 @@
+{
+  "timestamp": "2025-12-28T16:55:11.889099",
+  "target": "aleatorik",
+  "mode": "dry-run",
+  "summary": {
+    "standard_columns_loaded": 22,
+    "out_rpt_columns_found": 163,
+    "matched_columns": 130,
+    "descriptions_to_add": 0,
+    "fks_to_add": 2
+  },
+  "descriptions_to_add": [],
+  "fks_to_add": [
+    {
+      "source_table": "out_target_plan",
+      "source_column": "demand_item_id",
+      "target_table": "odv_item_master",
+      "target_column": "item_id",
+      "display_column": "item_name"
+    },
+    {
+      "source_table": "out_target_plan",
+      "source_column": "item_id",
+      "target_table": "odv_item_master",
+      "target_column": "item_id",
+      "display_column": "item_name"
+    }
+  ]
+}
