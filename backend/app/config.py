@@ -1,7 +1,7 @@
 """Application configuration using pydantic-settings."""
 
 from functools import lru_cache
-from typing import List
+from typing import List, Optional
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -80,6 +80,24 @@ class Settings(BaseSettings):
     # CORS
     cors_origins: List[str] = Field(
         default=["http://localhost:5173", "http://localhost:3000"]
+    )
+
+    # LangSmith Monitoring
+    langsmith_api_key: Optional[str] = Field(
+        default=None,
+        description="LangSmith API key for tracing"
+    )
+    langsmith_project: str = Field(
+        default="apslens-deep-agent",
+        description="LangSmith project name"
+    )
+    langsmith_enable_tracing: bool = Field(
+        default=False,
+        description="Enable LangSmith tracing"
+    )
+    langsmith_endpoint: Optional[str] = Field(
+        default=None,
+        description="LangSmith endpoint URL (for self-hosted)"
     )
 
     @property

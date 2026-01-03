@@ -36,7 +36,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api import chat, schema, query, health, feedback, prompts, logs, keyword_mappings, targets, standard_columns, domain_knowledge
+from app.api import chat, schema, query, health, feedback, prompts, logs, keyword_mappings, targets, standard_columns, domain_knowledge, deep_chat, deep_chat_v4
 from app.config import get_settings
 from app.services.database import init_db, close_db
 from app.services.vector_store import init_vector_store, VectorStoreService
@@ -45,12 +45,17 @@ from app.services.keyword_mapping_service import get_keyword_mapping_service
 from app.services.schema_description_service import get_schema_description_service
 from app.services.schema_sync import SchemaExtractor
 from app.services.fk_relationship_service import get_fk_relationships
+from app.utils.langsmith_utils import setup_langsmith_tracing
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan manager."""
     settings = get_settings()
+
+    # LangSmith 트레이싱 설정
+    if setup_langsmith_tracing():
+        print("LangSmith tracing enabled")
 
     # Startup
     print(f"Starting APSLens in {settings.app_env} mode...")
@@ -133,6 +138,8 @@ def create_app() -> FastAPI:
     app.include_router(targets.router, tags=["Targets"])
     app.include_router(standard_columns.router, tags=["Standard Columns"])
     app.include_router(domain_knowledge.router, tags=["Domain Knowledge"])
+    app.include_router(deep_chat.router, tags=["Deep Chat"])
+    app.include_router(deep_chat_v4.router, tags=["Deep Chat V4"])
 
     # ========================================================================
     # 전역 예외 핸들러

@@ -148,6 +148,12 @@ const buildChartConfig = (chartType: ChartType) => {
   const data = props.result.data
   const columns = props.result.columns
 
+  // 디버그: 백엔드 config 확인
+  console.log('[ResultViewer] baseConfig:', baseConfig)
+  console.log('[ResultViewer] _grouping_applied:', baseConfig._grouping_applied)
+  console.log('[ResultViewer] xAxis:', baseConfig.xAxis)
+  console.log('[ResultViewer] series:', baseConfig.series)
+
   // 백엔드에서 그룹핑이 적용된 config가 있는 경우
   // _grouping_applied 플래그 확인하고 차트 타입 변환 시 재활용
   // pie, scatter는 그룹핑 구조를 지원하지 않으므로 제외

@@ -52,15 +52,15 @@ body {
 
 /* Chat message styling */
 .chat-message {
-  @apply p-4 rounded-lg;
+  @apply px-4 py-2;
 }
 
 .chat-message.user {
-  @apply bg-primary-100 ml-12;
+  /* 배경 없음, 오른쪽 정렬은 컴포넌트에서 처리 */
 }
 
 .chat-message.assistant {
-  @apply bg-white border border-gray-200 mr-12;
+  /* 배경/테두리 없음, 전체 폭 사용 */
 }
 
 /* Progress indicator */

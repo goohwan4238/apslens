@@ -9,6 +9,11 @@ const router = createRouter({
       component: () => import('@/views/ChatView.vue')
     },
     {
+      path: '/deep-chat',
+      name: 'deep-chat',
+      component: () => import('@/views/DeepChatView.vue')
+    },
+    {
       path: '/history',
       name: 'history',
       component: () => import('@/views/HistoryView.vue')

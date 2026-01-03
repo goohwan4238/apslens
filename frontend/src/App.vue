@@ -4,7 +4,7 @@ import { RouterView } from 'vue-router'
 import TargetSelector from '@/components/TargetSelector.vue'
 import { useTargetsStore } from '@/stores/targets'
 
-const showDataInfoMenu = ref(false)
+const showConfigMenu = ref(false)
 const showDomainKnowledgeMenu = ref(false)
 
 // Load targets on app start to ensure current target is available
@@ -13,8 +13,8 @@ onMounted(async () => {
   await targetsStore.fetchTargets()
 })
 
-const closeDataInfoMenu = () => {
-  showDataInfoMenu.value = false
+const closeConfigMenu = () => {
+  showConfigMenu.value = false
 }
 
 const closeDomainKnowledgeMenu = () => {
@@ -23,77 +23,57 @@ const closeDomainKnowledgeMenu = () => {
 </script>
 
 <template>
-  <div class="min-h-screen bg-gray-50">
+  <div class="min-h-screen bg-white">
     <header class="bg-white border-b border-gray-200">
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div class="flex justify-between items-center h-16">
           <div class="flex items-center">
             <h1 class="text-xl font-bold text-primary-600">MOZART Lens</h1>
-            <span class="ml-2 text-sm text-gray-500">Natural Language SQL Query</span>
           </div>
           <nav class="flex items-center space-x-4">
             <router-link
-              to="/"
+              to="/deep-chat"
               class="text-gray-600 hover:text-primary-600 px-3 py-2 rounded-md text-sm font-medium"
             >
-              Chat
-            </router-link>
-            <router-link
-              to="/history"
-              class="text-gray-600 hover:text-primary-600 px-3 py-2 rounded-md text-sm font-medium"
-            >
-              History
-            </router-link>
-            <router-link
-              to="/dashboard"
-              class="text-gray-600 hover:text-primary-600 px-3 py-2 rounded-md text-sm font-medium"
-            >
-              Dashboard
+              Chatbot
             </router-link>
 
-            <!-- Data Info Dropdown -->
+            <!-- Tracing Dropdown -->
             <div class="relative">
               <button
-                @click="showDataInfoMenu = !showDataInfoMenu"
-                @blur="setTimeout(() => closeDataInfoMenu(), 150)"
+                @click="showConfigMenu = !showConfigMenu"
+                @blur="setTimeout(() => closeConfigMenu(), 150)"
                 class="text-gray-600 hover:text-primary-600 px-3 py-2 rounded-md text-sm font-medium inline-flex items-center"
               >
-                Data Info
+                Tracing
                 <svg class="ml-1 w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
                 </svg>
               </button>
               <div
-                v-if="showDataInfoMenu"
+                v-if="showConfigMenu"
                 class="absolute left-0 mt-1 w-48 bg-white rounded-md shadow-lg border border-gray-200 py-1 z-50"
               >
                 <router-link
-                  to="/schema"
-                  @click="closeDataInfoMenu"
+                  to="/prompts"
+                  @click="closeConfigMenu"
                   class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"
                 >
-                  Schema
+                  Prompt
                 </router-link>
                 <router-link
-                  to="/keyword-mappings"
-                  @click="closeDataInfoMenu"
+                  to="/history"
+                  @click="closeConfigMenu"
                   class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"
                 >
-                  Keywords
+                  History
                 </router-link>
                 <router-link
-                  to="/fk-relationships"
-                  @click="closeDataInfoMenu"
+                  to="/dashboard"
+                  @click="closeConfigMenu"
                   class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"
                 >
-                  FK Relations
-                </router-link>
-                <router-link
-                  to="/standard-columns"
-                  @click="closeDataInfoMenu"
-                  class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"
-                >
-                  Std Columns
+                  Dashboard
                 </router-link>
               </div>
             </div>
@@ -105,7 +85,7 @@ const closeDomainKnowledgeMenu = () => {
                 @blur="setTimeout(() => closeDomainKnowledgeMenu(), 150)"
                 class="text-gray-600 hover:text-primary-600 px-3 py-2 rounded-md text-sm font-medium inline-flex items-center"
               >
-                Domain
+                Domain Knowledge
                 <svg class="ml-1 w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
                 </svg>
@@ -114,6 +94,35 @@ const closeDomainKnowledgeMenu = () => {
                 v-if="showDomainKnowledgeMenu"
                 class="absolute left-0 mt-1 w-48 bg-white rounded-md shadow-lg border border-gray-200 py-1 z-50"
               >
+                <router-link
+                  to="/schema"
+                  @click="closeDomainKnowledgeMenu"
+                  class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"
+                >
+                  Schema
+                </router-link>
+                <router-link
+                  to="/keyword-mappings"
+                  @click="closeDomainKnowledgeMenu"
+                  class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"
+                >
+                  Keywords
+                </router-link>
+                <router-link
+                  to="/fk-relationships"
+                  @click="closeDomainKnowledgeMenu"
+                  class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"
+                >
+                  FK Relations
+                </router-link>
+                <router-link
+                  to="/standard-columns"
+                  @click="closeDomainKnowledgeMenu"
+                  class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"
+                >
+                  Std Columns
+                </router-link>
+                <div class="border-t border-gray-200 my-1"></div>
                 <router-link
                   to="/domain-knowledge/glossary"
                   @click="closeDomainKnowledgeMenu"
@@ -130,13 +139,6 @@ const closeDomainKnowledgeMenu = () => {
                 </router-link>
               </div>
             </div>
-
-            <router-link
-              to="/prompts"
-              class="text-gray-600 hover:text-primary-600 px-3 py-2 rounded-md text-sm font-medium"
-            >
-              Prompts
-            </router-link>
 
             <div class="ml-4 pl-4 border-l border-gray-200">
               <TargetSelector />

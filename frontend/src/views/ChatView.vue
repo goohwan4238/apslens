@@ -5,6 +5,8 @@ import ChatMessage from '@/components/ChatMessage.vue'
 import ProgressIndicator from '@/components/ProgressIndicator.vue'
 import ReActProgressIndicator from '@/components/ReActProgressIndicator.vue'
 import ResultViewer from '@/components/ResultViewer.vue'
+import ApprovalDialog from '@/components/ApprovalDialog.vue'
+import type { ApprovalRequestData } from '@/components/ApprovalDialog.vue'
 import { useChatStore, AVAILABLE_MODELS } from '@/stores/chat'
 
 const chatStore = useChatStore()
@@ -92,6 +94,23 @@ const handleResetIntentStack = async () => {
   }
 }
 
+// Deep Agent 승인 다이얼로그 핸들러
+const handleApprove = async () => {
+  await chatStore.approveExecution()
+}
+
+const handleEdit = async (editedSql: string) => {
+  await chatStore.editAndApprove(editedSql)
+}
+
+const handleReject = async (feedback: string) => {
+  await chatStore.rejectExecution(feedback)
+}
+
+const handleDialogClose = () => {
+  chatStore.cancelApproval()
+}
+
 // 초기 로드 시 스크롤
 onMounted(() => {
   if (chatStore.messages.length > 0) {
@@ -135,6 +154,15 @@ onMounted(() => {
           class="ml-4 mb-2"
         />
 
+        <!-- Deep Agent 진행 로그 (완료된 메시지용 - 접힌 상태) -->
+        <ProgressIndicator
+          v-if="message.type === 'assistant' && message.progressLog?.length"
+          :steps="message.progressLog"
+          :collapsible="true"
+          :defaultExpanded="false"
+          class="ml-4 mb-2"
+        />
+
         <!-- Show result viewer for assistant messages with data -->
         <ResultViewer
           v-if="message.type === 'assistant' && message.result"
@@ -145,7 +173,7 @@ onMounted(() => {
       </template>
 
       <!-- Processing Indicator -->
-      <div v-if="isProcessing" class="scroll-target">
+      <div v-if="isProcessing || chatStore.isWaitingForApproval" class="scroll-target">
         <!-- ReAct 모드: 진행 중인 로그 (펼침 상태) -->
         <ReActProgressIndicator
           v-if="chatStore.useReactAgent"
@@ -154,9 +182,9 @@ onMounted(() => {
           :isLoading="isProcessing && chatStore.reactSteps.length === 0"
           :collapsible="false"
         />
-        <!-- LangGraph 모드: 기존 진행 표시 -->
+        <!-- Deep Agent / LangGraph 모드: 진행 표시 -->
         <ProgressIndicator
-          v-else
+          v-else-if="chatStore.currentProgress.length > 0"
           :steps="chatStore.currentProgress"
         />
       </div>
@@ -205,20 +233,40 @@ onMounted(() => {
           </template>
         </div>
 
-        <!-- ReAct Toggle + Model Selector (Right) -->
+        <!-- Agent Mode Toggles + Model Selector (Right) -->
         <div class="flex items-center gap-3">
-          <!-- ReAct Mode Toggle -->
+          <!-- Deep Agent Mode Toggle -->
           <label
             class="flex items-center gap-2 cursor-pointer"
             :class="{ 'opacity-50 cursor-not-allowed': isProcessing }"
+            title="Human-in-the-Loop: SQL 실행 전 승인 요청"
+          >
+            <span class="text-xs text-gray-500">Deep</span>
+            <div class="relative">
+              <input
+                type="checkbox"
+                :checked="chatStore.useDeepAgent"
+                @change="chatStore.setUseDeep(($event.target as HTMLInputElement).checked)"
+                :disabled="isProcessing"
+                class="sr-only peer"
+              />
+              <div class="w-9 h-5 bg-gray-200 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-indigo-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-600"></div>
+            </div>
+          </label>
+
+          <!-- ReAct Mode Toggle -->
+          <label
+            class="flex items-center gap-2 cursor-pointer"
+            :class="{ 'opacity-50 cursor-not-allowed': isProcessing || chatStore.useDeepAgent }"
+            title="ReAct Agent: 단계별 추론 과정 표시"
           >
             <span class="text-xs text-gray-500">ReAct</span>
             <div class="relative">
               <input
                 type="checkbox"
-                :checked="chatStore.useReactAgent"
+                :checked="chatStore.useReactAgent && !chatStore.useDeepAgent"
                 @change="chatStore.setUseReact(($event.target as HTMLInputElement).checked)"
-                :disabled="isProcessing"
+                :disabled="isProcessing || chatStore.useDeepAgent"
                 class="sr-only peer"
               />
               <div class="w-9 h-5 bg-gray-200 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-primary-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-primary-600"></div>
@@ -271,9 +319,20 @@ onMounted(() => {
 
       <ChatInput
         @send="handleSendMessage"
-        :disabled="isProcessing"
+        :disabled="isProcessing || chatStore.isWaitingForApproval"
       />
     </div>
+
+    <!-- Deep Agent 승인 다이얼로그 -->
+    <ApprovalDialog
+      :show="chatStore.isWaitingForApproval"
+      :request="chatStore.approvalRequest as ApprovalRequestData"
+      :processing="chatStore.isProcessing"
+      @approve="handleApprove"
+      @edit="handleEdit"
+      @reject="handleReject"
+      @close="handleDialogClose"
+    />
   </div>
 </template>
 

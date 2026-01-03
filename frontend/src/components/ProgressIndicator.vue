@@ -7,11 +7,20 @@ interface ProgressStep {
   message?: string
 }
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   steps: ProgressStep[]
-}>()
+  collapsible?: boolean
+  defaultExpanded?: boolean
+}>(), {
+  collapsible: false,
+  defaultExpanded: true,
+})
+
+// 접기/펼치기 상태
+const isExpanded = ref(props.defaultExpanded)
 
 const nodeLabels: Record<string, string> = {
+  // LangGraph 노드
   schema_search: '스키마 검색',
   query_rewrite: '질문 분석',
   query_generate: 'SQL 생성',
@@ -21,6 +30,9 @@ const nodeLabels: Record<string, string> = {
   visualize: '시각화 생성',
   response_generate: '응답 생성',
   error_handler: '오류 처리',
+  // Deep Agent 노드
+  glossary_pre_search: '용어 검색',
+  generate_alternatives: '대안 생성',
 }
 
 // 경과 시간 측정
@@ -112,32 +124,60 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="progress-indicator">
-    <div class="progress-content">
-      <!-- 심플한 점멸 아이콘 -->
-      <span :class="['progress-dot', { 'blinking': isRunning }]"></span>
+  <div class="progress-indicator" :class="{ 'collapsible': collapsible }">
+    <!-- 헤더 (collapsible일 때 클릭 가능) -->
+    <div
+      class="progress-header"
+      :class="{ 'clickable': collapsible }"
+      @click="collapsible && (isExpanded = !isExpanded)"
+    >
+      <div class="progress-content">
+        <!-- 심플한 점멸 아이콘 -->
+        <span :class="['progress-dot', { 'blinking': isRunning }]"></span>
 
-      <!-- 현재 단계 텍스트 -->
-      <span class="progress-text">
-        {{ currentLabel }}
-      </span>
+        <!-- 현재 단계 텍스트 -->
+        <span class="progress-text">
+          {{ collapsible ? '실행 로그' : currentLabel }}
+        </span>
 
-      <!-- 진행률 표시 -->
-      <span class="progress-count">
-        ({{ completedCount }}/{{ totalSteps }})
-      </span>
+        <!-- 진행률 표시 -->
+        <span class="progress-count">
+          ({{ completedCount }}/{{ totalSteps }})
+        </span>
 
-      <!-- 경과 시간 -->
-      <span class="elapsed-time">
-        {{ formattedTime }}
-      </span>
+        <!-- 경과 시간 (진행 중일 때만) -->
+        <span v-if="!collapsible" class="elapsed-time">
+          {{ formattedTime }}
+        </span>
 
-      <!-- 프로그레스 바 -->
-      <div class="progress-bar-container">
+        <!-- 접기/펼치기 아이콘 -->
+        <span v-if="collapsible" class="collapse-icon">
+          {{ isExpanded ? '▼' : '▶' }}
+        </span>
+      </div>
+
+      <!-- 프로그레스 바 (진행 중일 때만) -->
+      <div v-if="!collapsible" class="progress-bar-container">
         <div
           class="progress-bar"
           :style="{ width: `${progressPercent}%` }"
         ></div>
+      </div>
+    </div>
+
+    <!-- 확장된 스텝 목록 (collapsible 모드에서 펼쳐졌을 때) -->
+    <div v-if="collapsible && isExpanded" class="steps-list">
+      <div
+        v-for="step in steps"
+        :key="step.node"
+        class="step-item"
+        :class="step.status"
+      >
+        <span class="step-icon">
+          {{ step.status === 'completed' ? '✓' : step.status === 'failed' ? '✗' : '○' }}
+        </span>
+        <span class="step-label">{{ nodeLabels[step.node] || step.node }}</span>
+        <span v-if="step.message" class="step-message">{{ step.message }}</span>
       </div>
     </div>
   </div>
@@ -245,5 +285,66 @@ onUnmounted(() => {
   100% {
     transform: translateX(100%);
   }
+}
+
+/* Collapsible 모드 스타일 */
+.progress-indicator.collapsible {
+  padding: 8px 12px;
+}
+
+.progress-header.clickable {
+  cursor: pointer;
+}
+
+.progress-header.clickable:hover {
+  opacity: 0.8;
+}
+
+.collapse-icon {
+  font-size: 0.7rem;
+  color: #64748b;
+  margin-left: auto;
+}
+
+.steps-list {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #e2e8f0;
+}
+
+.step-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 0.8rem;
+}
+
+.step-item.completed {
+  color: #10b981;
+}
+
+.step-item.failed {
+  color: #ef4444;
+}
+
+.step-item.pending,
+.step-item.running {
+  color: #64748b;
+}
+
+.step-icon {
+  width: 16px;
+  text-align: center;
+}
+
+.step-label {
+  font-weight: 500;
+}
+
+.step-message {
+  color: #94a3b8;
+  font-size: 0.75rem;
+  margin-left: auto;
 }
 </style>

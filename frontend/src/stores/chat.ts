@@ -23,6 +23,7 @@ interface ChatMessage {
   queryHistoryId?: string | null
   executionLogId?: string | null
   reactLog?: ReActStep[]  // ReAct 모드 실행 로그
+  progressLog?: ProgressStep[]  // Deep Agent 진행 로그
   timestamp: Date
 }
 
@@ -47,6 +48,19 @@ interface ModelOption {
   id: string
   name: string
   description: string
+}
+
+// Deep Agent 승인 요청
+interface ApprovalRequest {
+  type: 'approval_request'
+  tool: string
+  message: string
+  allowed_decisions: string[]
+  details: {
+    sql: string
+    explanation?: string
+  }
+  thread_id: string
 }
 
 interface IntentItem {
@@ -87,6 +101,12 @@ export const useChatStore = defineStore('chat', () => {
   const sessionId = ref<string>(crypto.randomUUID())
   const selectedModel = ref<string>('gpt-4o-mini')
   const useReactAgent = ref<boolean>(true)  // ReAct 에이전트 모드 (기본값: On)
+  const useDeepAgent = ref<boolean>(false)  // Deep Agent 모드 (Human-in-the-Loop)
+
+  // Deep Agent 승인 상태
+  const approvalRequest = ref<ApprovalRequest | null>(null)
+  const isWaitingForApproval = ref(false)
+  const pendingAssistantMessage = ref<ChatMessage | null>(null)
 
   // Intent Stack state
   const intentStack = ref<IntentStack | null>(null)
@@ -111,6 +131,10 @@ export const useChatStore = defineStore('chat', () => {
     // Initialize progress steps based on mode
     if (useReactAgent.value) {
       // ReAct 모드: 동적 스텝으로 진행
+      reactSteps.value = []
+      currentProgress.value = []
+    } else if (useDeepAgent.value) {
+      // Deep Agent 모드: 동적 스텝 (서버에서 step_update로 추가됨)
       reactSteps.value = []
       currentProgress.value = []
     } else {
@@ -155,7 +179,8 @@ export const useChatStore = defineStore('chat', () => {
           stream: true,
           model: selectedModel.value,
           target_id: currentTargetId,
-          use_react: useReactAgent.value,
+          use_react: useReactAgent.value && !useDeepAgent.value,
+          use_deep: useDeepAgent.value,
         }),
         signal: controller.signal,
       })
@@ -228,9 +253,48 @@ export const useChatStore = defineStore('chat', () => {
                     if (data.data?.tool_name === 'sql_query' && data.data?.phase === 'observation') {
                       // SQL will be in the complete event
                     }
+                  } else if (data.type === 'approval_request') {
+                    // Deep Agent 모드: 승인 요청 처리
+                    approvalRequest.value = {
+                      type: 'approval_request',
+                      tool: data.tool,
+                      message: data.message,
+                      allowed_decisions: data.allowed_decisions,
+                      details: data.details,
+                      thread_id: data.thread_id,
+                    }
+                    isWaitingForApproval.value = true
+                    pendingAssistantMessage.value = assistantMessage
+
+                    // SQL 캡처
+                    if (data.details?.sql) {
+                      assistantMessage.sql = data.details.sql
+                    }
+
+                    // 승인 대기 상태이므로 여기서 반환하지 않고 계속 진행
+                    // 나머지 처리는 approve/reject 메서드에서 수행
+                  } else if (data.type === 'step_update') {
+                    // Deep Agent 모드: 노드 진행 상황 업데이트
+                    const stepIndex = currentProgress.value.findIndex(
+                      s => s.node === data.node
+                    )
+                    if (stepIndex >= 0) {
+                      currentProgress.value[stepIndex] = {
+                        node: data.node,
+                        status: data.status,
+                        message: data.message,
+                      }
+                    } else {
+                      // Deep Agent: 새 스텝 동적 추가
+                      currentProgress.value.push({
+                        node: data.node,
+                        status: data.status,
+                        message: data.message,
+                      })
+                    }
                   } else if (data.type === 'complete') {
                     // ReAct 모드: output 필드, LangGraph 모드: response 필드
-                    assistantMessage.content = data.data?.response || data.data?.output || 'Query completed.'
+                    assistantMessage.content = data.data?.response || data.data?.output || data.response || 'Query completed.'
 
                     // ReAct 모드: 결과 데이터 처리
                     if (data.data?.data && data.data?.columns) {
@@ -275,6 +339,12 @@ export const useChatStore = defineStore('chat', () => {
         }
       }
 
+      // Deep Agent 승인 대기 중이면 메시지 완료하지 않음
+      if (isWaitingForApproval.value) {
+        // 승인/거부 처리는 approve/reject 메서드에서 수행
+        return
+      }
+
       // Ensure we have some content
       if (!assistantMessage.content) {
         assistantMessage.content = assistantMessage.sql
@@ -285,6 +355,11 @@ export const useChatStore = defineStore('chat', () => {
       // ReAct 모드: 로그를 메시지에 저장 (결과 후에도 확인 가능)
       if (useReactAgent.value && reactSteps.value.length > 0) {
         assistantMessage.reactLog = [...reactSteps.value]
+      }
+
+      // Deep Agent 모드: 진행 로그를 메시지에 저장
+      if (useDeepAgent.value && currentProgress.value.length > 0) {
+        assistantMessage.progressLog = [...currentProgress.value]
       }
 
       // Add assistant message
@@ -308,12 +383,19 @@ export const useChatStore = defineStore('chat', () => {
       }
     } finally {
       clearTimeout(timeoutId)
-      isProcessing.value = false
-      currentProgress.value = []
-      reactSteps.value = []
 
-      // Fetch updated Intent Stack after message processing
-      fetchIntentStack()
+      // isProcessing은 항상 false로 (SSE 스트림 종료됨)
+      isProcessing.value = false
+
+      // Deep Agent 승인 대기가 아닌 경우에만 상태 정리
+      if (!isWaitingForApproval.value) {
+        currentProgress.value = []
+        reactSteps.value = []
+
+        // Fetch updated Intent Stack after message processing
+        fetchIntentStack()
+      }
+      // 승인 대기 중이면 currentProgress는 유지 (진행 로그 표시용)
     }
   }
 
@@ -384,6 +466,177 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
+  // Deep Agent 모드 설정
+  const setUseDeep = (enabled: boolean) => {
+    useDeepAgent.value = enabled
+    // Deep Agent와 ReAct는 상호 배타적
+    if (enabled) {
+      useReactAgent.value = false
+    }
+  }
+
+  // Deep Agent 승인 처리
+  const approveExecution = async () => {
+    if (!approvalRequest.value) return
+
+    await processApproval('approve')
+  }
+
+  // Deep Agent SQL 수정 후 승인
+  const editAndApprove = async (editedSql: string) => {
+    if (!approvalRequest.value) return
+
+    await processApproval('edit', editedSql)
+  }
+
+  // Deep Agent 거부
+  const rejectExecution = async (feedback: string = '') => {
+    if (!approvalRequest.value) return
+
+    await processApproval('reject', undefined, feedback)
+  }
+
+  // 승인/거부 처리 공통 함수
+  const processApproval = async (
+    decision: 'approve' | 'edit' | 'reject',
+    editedSql?: string,
+    feedback?: string
+  ) => {
+    // 이미 처리 중이거나 승인 요청이 없으면 무시 (중복 실행 방지)
+    if (!approvalRequest.value || isProcessing.value) return
+
+    isProcessing.value = true
+
+    try {
+      const response = await fetch('/api/chat/approve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          thread_id: approvalRequest.value.thread_id,
+          decision,
+          edited_sql: editedSql,
+          feedback,
+        }),
+      })
+
+      if (!response.ok) {
+        throw new Error(`Approval failed: ${response.status}`)
+      }
+
+      // SSE 스트림 처리
+      const reader = response.body?.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+      let assistantMessage = pendingAssistantMessage.value || {
+        type: 'assistant' as const,
+        content: '',
+        timestamp: new Date(),
+      }
+
+      if (reader) {
+        try {
+          while (true) {
+            const { done, value } = await reader.read()
+            if (done) break
+
+            buffer += decoder.decode(value, { stream: true })
+            const lines = buffer.split('\n')
+            buffer = lines.pop() || ''
+
+            for (const line of lines) {
+              if (line.startsWith('data: ')) {
+                try {
+                  const jsonStr = line.slice(6).trim()
+                  if (!jsonStr) continue
+
+                  const data = JSON.parse(jsonStr)
+
+                  if (data.type === 'step_update') {
+                    const stepIndex = currentProgress.value.findIndex(
+                      s => s.node === data.node
+                    )
+                    if (stepIndex >= 0) {
+                      currentProgress.value[stepIndex] = {
+                        node: data.node,
+                        status: data.status,
+                        message: data.message,
+                      }
+                    } else {
+                      // Deep Agent: 새 스텝 동적 추가
+                      currentProgress.value.push({
+                        node: data.node,
+                        status: data.status,
+                        message: data.message,
+                      })
+                    }
+                  } else if (data.type === 'validation_error') {
+                    // 수정된 SQL 검증 실패
+                    assistantMessage.content = data.message
+                  } else if (data.type === 'alternative_suggestion') {
+                    // 거부 시 대안 제시
+                    assistantMessage.content = `거부되었습니다. 대안:\n${data.suggestions.map((s: string) => `- ${s}`).join('\n')}`
+                  } else if (data.type === 'complete') {
+                    assistantMessage.content = data.response || 'Query completed.'
+                    assistantMessage.sql = data.sql
+                    assistantMessage.result = data.result
+                    assistantMessage.visualization = data.visualization
+                    assistantMessage.queryHistoryId = data.query_history_id || null
+                    assistantMessage.executionLogId = data.execution_log_id || null
+                  } else if (data.type === 'error') {
+                    assistantMessage.content = `Error: ${data.error}`
+                  }
+                } catch (parseError) {
+                  console.warn('SSE parse warning:', parseError, 'Line:', line)
+                }
+              }
+            }
+          }
+        } finally {
+          reader.releaseLock()
+        }
+      }
+
+      // Deep Agent 진행 로그 저장
+      if (currentProgress.value.length > 0) {
+        assistantMessage.progressLog = [...currentProgress.value]
+      }
+
+      // 메시지 추가
+      if (!assistantMessage.content) {
+        assistantMessage.content = decision === 'reject'
+          ? 'SQL 실행이 거부되었습니다.'
+          : 'Query completed.'
+      }
+      messages.value.push(assistantMessage)
+
+    } catch (error) {
+      console.error('Approval error:', error)
+      messages.value.push({
+        type: 'assistant',
+        content: `Error: ${error instanceof Error ? error.message : 'Unknown error'}`,
+        timestamp: new Date(),
+      })
+    } finally {
+      // 상태 초기화
+      approvalRequest.value = null
+      isWaitingForApproval.value = false
+      pendingAssistantMessage.value = null
+      isProcessing.value = false
+      currentProgress.value = []
+
+      // Intent Stack 갱신
+      fetchIntentStack()
+    }
+  }
+
+  // 승인 다이얼로그 닫기 (취소)
+  const cancelApproval = () => {
+    approvalRequest.value = null
+    isWaitingForApproval.value = false
+    pendingAssistantMessage.value = null
+    isProcessing.value = false
+  }
+
   return {
     messages,
     currentProgress,
@@ -392,6 +645,10 @@ export const useChatStore = defineStore('chat', () => {
     sessionId,
     selectedModel,
     useReactAgent,  // ReAct 에이전트 모드
+    useDeepAgent,   // Deep Agent 모드 (Human-in-the-Loop)
+    // Deep Agent 승인 상태
+    approvalRequest,
+    isWaitingForApproval,
     // Intent Stack
     intentStack,
     intentStackSummary,
@@ -405,6 +662,13 @@ export const useChatStore = defineStore('chat', () => {
     clearMessages,
     setModel,
     setUseReact,  // ReAct 모드 토글
+    setUseDeep,   // Deep Agent 모드 토글
+    // Deep Agent 승인 액션
+    approveExecution,
+    editAndApprove,
+    rejectExecution,
+    cancelApproval,
+    // Intent Stack
     fetchIntentStack,
     resetIntentStack,
   }
