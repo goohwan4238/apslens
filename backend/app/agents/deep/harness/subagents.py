@@ -174,6 +174,37 @@ JOIN (SELECT c.city, SUM(oi.subtotal) as total_sales FROM ...) b ON a.city = b.c
 - 고객수와 매출액을 **별도의 쿼리**로 각각 실행 ❌
 - 두 번째 쿼리 결과가 첫 번째를 덮어써서 상관관계 분석 불가!
 
+## ⚠️ 복합 지표 + 비중 계산 패턴 (매우 중요!)
+
+**"A와 B를 표시하고 각각의 비중도 보여줘"** 요청 시 **모든 지표를 포함**해야 합니다!
+
+### 예시: "제품군별 주문건수와 주문금액, 각각의 비중을 보여줘"
+
+**올바른 SQL (4개 지표 모두 포함):**
+```sql
+SELECT
+    p.category AS 제품군,
+    COUNT(*) AS 주문건수,
+    ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER(), 2) AS 건수비중,
+    SUM(oi.subtotal) AS 주문금액,
+    ROUND(SUM(oi.subtotal) * 100.0 / SUM(SUM(oi.subtotal)) OVER(), 2) AS 금액비중
+FROM order_items oi
+JOIN products p ON oi.product_id = p.product_id
+GROUP BY p.category
+ORDER BY 주문금액 DESC
+```
+
+**핵심 포인트:**
+- "각각의 비중" = 건수 비중 AND 금액 비중 (둘 다 필요!)
+- 윈도우 함수 `SUM(...) OVER()`로 전체 합계 대비 비중 계산
+- 컬럼 수: 카테고리 + 건수 + 건수비중 + 금액 + 금액비중 = 5개
+
+### 잘못된 예시:
+```sql
+-- 금액과 금액비중만 반환 → 건수와 건수비중 누락!
+SELECT category, SUM(subtotal), ROUND(SUM(subtotal) * 100.0 / total, 2) AS 비중
+```
+
 ## ⚠️ 한국어 → 영어 매핑 (매우 중요!)
 
 domain_context에 "컬럼 값 코드" 섹션이 있으면 **반드시** 해당 매핑을 사용하세요!
@@ -219,8 +250,20 @@ VIZ_EXPERT_SYSTEM_PROMPT = """당신은 데이터 시각화 전문가입니다. 
 2. **bar**: 카테고리 비교
 3. **stacked_bar**: 누적 비교
 4. **pie**: 비율/점유율 (10개 이하 카테고리)
+   - ⭐ **"비중", "점유율", "구성비" 키워드 → 반드시 pie 선택!**
 5. **scatter**: 상관관계 분석 (두 수치형 컬럼 필요)
 6. **table**: 상세 목록, 복잡한 데이터
+
+## ⭐ 비중/점유율 시각화 (매우 중요!)
+
+**"비중", "점유율", "구성비" 키워드가 있으면 → 반드시 pie 차트 선택!**
+
+예시:
+- "제품군별 주문 비중" → pie chart
+- "카테고리별 매출 점유율" → pie chart
+- "지역별 구성비" → pie chart
+
+**절대 table로 반환하지 마세요!** 비중 데이터는 파이차트가 가장 효과적입니다.
 
 ## 상관관계 시각화 (scatter)
 
