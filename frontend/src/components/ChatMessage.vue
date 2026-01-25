@@ -169,29 +169,36 @@ watch(() => props.sql, () => {
         <span class="text-xs text-gray-400">{{ formattedTime }}</span>
       </div>
 
-        <!-- SQL Block for assistant messages -->
+        <!-- SQL Block for assistant messages (접힌 상태) -->
         <div v-if="sql && !isUser" class="mt-3">
-          <div class="flex items-center justify-between mb-1">
-            <span class="text-xs text-gray-500 uppercase font-medium">Generated SQL</span>
-            <div class="flex items-center gap-2">
-              <button
-                @click="copySQL"
-                class="text-xs text-primary-600 hover:text-primary-700 px-2 py-1 rounded hover:bg-primary-50 transition-colors"
-              >
-                {{ copied ? '✅ Copied!' : '📋 Copy' }}
-              </button>
-              <button
-                @click="runSQL"
-                :disabled="running"
-                class="text-xs text-green-600 hover:text-green-700 px-2 py-1 rounded hover:bg-green-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1"
-              >
-                <span v-if="running" class="animate-spin">⏳</span>
-                <span v-else>▶️</span>
-                {{ running ? 'Running...' : 'Run' }}
-              </button>
-            </div>
-          </div>
-          <pre class="sql-code"><code ref="sqlCodeRef" class="language-sql">{{ sql }}</code></pre>
+          <details class="sql-details">
+            <summary class="flex items-center justify-between cursor-pointer py-2 px-3 bg-gray-50 hover:bg-gray-100 rounded-lg transition-colors select-none">
+              <div class="flex items-center gap-2">
+                <svg class="w-4 h-4 text-gray-500 transition-transform details-arrow" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
+                </svg>
+                <span class="text-xs text-gray-600 font-medium">SQL 쿼리 보기</span>
+              </div>
+              <div class="flex items-center gap-2" @click.stop>
+                <button
+                  @click="copySQL"
+                  class="text-xs text-primary-600 hover:text-primary-700 px-2 py-1 rounded hover:bg-primary-100 transition-colors"
+                >
+                  {{ copied ? '✅ Copied!' : '📋 Copy' }}
+                </button>
+                <button
+                  @click="runSQL"
+                  :disabled="running"
+                  class="text-xs text-green-600 hover:text-green-700 px-2 py-1 rounded hover:bg-green-100 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1"
+                >
+                  <span v-if="running" class="animate-spin">⏳</span>
+                  <span v-else>▶️</span>
+                  {{ running ? 'Running...' : 'Run' }}
+                </button>
+              </div>
+            </summary>
+            <pre class="sql-code mt-2"><code ref="sqlCodeRef" class="language-sql">{{ sql }}</code></pre>
+          </details>
 
           <!-- Query Result -->
           <div v-if="runResult || runError" class="mt-3">
@@ -348,5 +355,18 @@ watch(() => props.sql, () => {
 .sql-code code {
   font-size: 13px;
   line-height: 1.5;
+}
+
+/* SQL details 접힘 스타일 */
+.sql-details summary {
+  list-style: none;
+}
+
+.sql-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.sql-details[open] .details-arrow {
+  transform: rotate(90deg);
 }
 </style>

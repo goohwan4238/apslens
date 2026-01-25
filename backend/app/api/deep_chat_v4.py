@@ -34,6 +34,7 @@ from app.agents.deep.harness.result_cache import (
     get_result_cache,
     delete_result_cache,
 )
+from app.services.evaluation_service import evaluate_query_result
 
 logger = logging.getLogger(__name__)
 
@@ -63,12 +64,16 @@ class DeepChatV4Request(BaseModel):
         description="LLM 모델: gpt-4o, gpt-4o-mini"
     )
     require_plan_approval: bool = Field(
-        default=True,
-        description="계획 승인 필요 여부"
+        default=False,
+        description="계획 승인 필요 여부 (기본: 자동 실행)"
     )
     require_sql_approval: bool = Field(
+        default=False,
+        description="SQL 실행 승인 필요 여부 (기본: 자동 실행)"
+    )
+    verbose: bool = Field(
         default=True,
-        description="SQL 실행 승인 필요 여부"
+        description="상세 진행 로그 활성화 (디버깅용)"
     )
 
 
@@ -229,7 +234,7 @@ async def deep_chat_v4(request: DeepChatV4Request):
 
         # Initialize agent and adapter
         agent = get_or_create_agent(thread_id, config)
-        adapter = SSEAdapter(thread_id=thread_id)
+        adapter = SSEAdapter(thread_id=thread_id, verbose=request.verbose)
         run_config = get_run_config(thread_id)
 
         # Send start event
@@ -268,6 +273,22 @@ async def deep_chat_v4(request: DeepChatV4Request):
                 if cache.viz_result:
                     adapter.viz_result = cache.viz_result
                     logger.info(f"[DEEP CHAT V4] Using cached viz_result: {cache.viz_result.get('chart_type', 'unknown')}")
+
+            # Evaluate query result quality
+            if adapter.sql_result:
+                try:
+                    eval_result = await evaluate_query_result(
+                        user_query=request.message,
+                        sql=adapter.sql_result.get("sql", ""),
+                        result=adapter.sql_result,
+                        target_id=request.target_id,
+                        model_name=request.model,
+                    )
+                    adapter.llm_score = eval_result.get("score")
+                    adapter.evaluation_feedback = eval_result.get("feedback")
+                    logger.info(f"[DEEP CHAT V4] Evaluation score: {adapter.llm_score}")
+                except Exception as eval_error:
+                    logger.warning(f"[DEEP CHAT V4] Evaluation failed: {eval_error}")
 
             # Send complete event
             yield adapter.get_complete_event().to_sse()
@@ -316,7 +337,7 @@ async def approve_v4(request: ApproveV4Request):
             return
 
         agent = _agent_cache[request.thread_id]
-        adapter = SSEAdapter(thread_id=request.thread_id)
+        adapter = SSEAdapter(thread_id=request.thread_id, verbose=True)
         run_config = get_run_config(request.thread_id)
 
         if request.decision == "reject":
@@ -365,6 +386,24 @@ async def approve_v4(request: ApproveV4Request):
                     adapter.sql_result = cache.sql_result
                 if cache.viz_result:
                     adapter.viz_result = cache.viz_result
+
+            # Evaluate query result quality
+            if adapter.sql_result:
+                try:
+                    # Get original message from agent state if available
+                    original_message = adapter.sql_result.get("user_query", "")
+                    eval_result = await evaluate_query_result(
+                        user_query=original_message,
+                        sql=adapter.sql_result.get("sql", ""),
+                        result=adapter.sql_result,
+                        target_id=None,  # target_id not available in resume
+                        model_name=None,
+                    )
+                    adapter.llm_score = eval_result.get("score")
+                    adapter.evaluation_feedback = eval_result.get("feedback")
+                    logger.info(f"[APPROVE V4] Evaluation score: {adapter.llm_score}")
+                except Exception as eval_error:
+                    logger.warning(f"[APPROVE V4] Evaluation failed: {eval_error}")
 
             yield adapter.get_complete_event().to_sse()
 

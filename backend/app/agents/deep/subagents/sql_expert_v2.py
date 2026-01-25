@@ -196,6 +196,7 @@ async def _generate_sql(
     similar_queries: List[Dict],
     target_id: Optional[str],
     llm_model: Optional[str] = None,
+    previous_feedback: Optional[str] = None,
 ) -> Tuple[str, str]:
     """
     LLM을 사용하여 SQL을 생성합니다.
@@ -224,8 +225,32 @@ async def _generate_sql(
 ## 도메인 지식 컨텍스트 (search_glossary 결과)
 {domain_context}
 
-위 도메인 정보를 참고하여 정확한 컬럼명과 테이블명을 사용하세요.
+⚠️ **중요: 한국어 → 영어 매핑**
+위 "컬럼 값 코드" 섹션에 한국어-영어 매핑이 있으면 **반드시** 영어 값을 사용하세요!
+- "서울" → WHERE city = 'Seoul'
+- "대구" → WHERE city = 'Daegu'
+- "전자제품" → WHERE category = 'Electronics'
+- "배송완료" → WHERE status = 'delivered'
+
+절대로 WHERE city = '대구' 처럼 한국어를 SQL에 직접 사용하지 마세요!
 """
+
+    # 이전 시도 피드백 (재시도 시)
+    retry_context = ""
+    if previous_feedback:
+        retry_context = f"""
+## ⚠️ 이전 시도 피드백 (매우 중요! 반드시 참고하세요!)
+
+이전 시도에서 문제가 발생했습니다. **같은 실수를 반복하지 마세요!**
+
+{previous_feedback}
+
+**개선 방향:**
+- 이전 SQL의 문제점을 분석하고 다른 접근법을 사용하세요
+- "그룹별 최대/최소" 패턴이면 윈도우 함수(ROW_NUMBER)나 서브쿼리를 사용하세요
+- 결과가 예상과 다르면 WHERE 조건이나 JOIN을 점검하세요
+"""
+        safe_print(f"[SQL-V2] Retry with feedback: {previous_feedback[:100]}...")
 
     # Few-shot 예시 구성
     few_shot_examples = ""
@@ -255,6 +280,7 @@ async def _generate_sql(
 {schema_context}
 {domain_knowledge_context}
 {few_shot_examples}
+{retry_context}
 
 ## 주의사항
 1. rpt_ 테이블은 이미 집계된 테이블이므로 JOIN 없이 단독 사용
@@ -262,6 +288,7 @@ async def _generate_sql(
 3. 컬럼명은 반드시 스키마에 존재하는 이름 사용
 4. 집계 쿼리에서는 반드시 GROUP BY 절 사용
 5. NULL 처리에 COALESCE 활용
+6. **"그룹별 가장 큰/작은 X"** 패턴은 ROW_NUMBER() 윈도우 함수 또는 서브쿼리 사용!
 
 ## 사용자 질문
 {user_query}
@@ -274,6 +301,7 @@ async def _generate_sql(
         schema_context=schema_context,
         domain_knowledge_context=domain_knowledge_context,
         few_shot_examples=few_shot_examples,
+        retry_context=retry_context,
         user_query=user_query,
     )
 
@@ -437,6 +465,7 @@ async def run_sql_expert_v2(
     target_id: Optional[str] = None,
     session_id: Optional[str] = None,
     llm_model: Optional[str] = None,
+    previous_feedback: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     SQL Expert V2 SubAgent 실행.
@@ -455,6 +484,8 @@ async def run_sql_expert_v2(
         target_id: 타겟 데이터베이스 ID
         session_id: 세션 ID (미래 확장용)
         llm_model: 사용할 LLM 모델
+        previous_feedback: 이전 시도의 피드백 (재시도 시)
+            예: "이전 SQL: SELECT... / 문제: 그룹별 최대값이 아닌 전체 최대값 반환"
 
     Returns:
         Dict with sql, data, columns, success, error, llm_score, etc.
@@ -481,6 +512,7 @@ async def run_sql_expert_v2(
             similar_queries=similar_queries,
             target_id=target_id,
             llm_model=llm_model,
+            previous_feedback=previous_feedback,
         )
 
         # Step 3: Query Execute (No LLM)

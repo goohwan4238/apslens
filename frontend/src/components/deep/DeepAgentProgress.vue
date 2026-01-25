@@ -120,13 +120,18 @@ const totalElapsedTime = computed(() => {
 </script>
 
 <template>
-  <div class="deep-progress bg-white rounded-lg border border-gray-200 shadow-sm">
+  <div
+    class="deep-progress rounded-lg shadow-sm transition-colors"
+    :class="[
+      isAllComplete ? 'bg-green-50 border border-green-200' : 'bg-white border border-gray-200'
+    ]"
+  >
     <!-- Header -->
     <div
       class="flex items-center justify-between px-4 py-3 transition-colors"
       :class="[
-        collapsible ? 'cursor-pointer hover:bg-gray-50' : '',
-        'bg-white',
+        collapsible ? 'cursor-pointer' : '',
+        isAllComplete ? 'hover:bg-green-100' : 'hover:bg-gray-50',
         isExpanded ? 'rounded-t-lg' : 'rounded-lg'
       ]"
       @click="toggleExpanded"
@@ -134,11 +139,14 @@ const totalElapsedTime = computed(() => {
       <div class="flex items-center gap-3">
         <!-- 상태 아이콘 -->
         <div
-          class="flex items-center justify-center w-8 h-8 rounded-lg transition-colors bg-gray-100"
-          :class="[hasInProgress && !isAllComplete ? 'animate-pulse' : '']"
+          class="flex items-center justify-center w-8 h-8 rounded-lg transition-colors"
+          :class="[
+            isAllComplete ? 'bg-green-100' : 'bg-gray-100',
+            hasInProgress && !isAllComplete ? 'animate-pulse' : ''
+          ]"
         >
           <!-- 완료 아이콘 -->
-          <svg v-if="isAllComplete" class="w-5 h-5 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg v-if="isAllComplete" class="w-5 h-5 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
           </svg>
           <!-- 진행 중/대기 아이콘 (정적 클립보드) -->
@@ -146,12 +154,17 @@ const totalElapsedTime = computed(() => {
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
           </svg>
         </div>
-        <h3 class="text-sm font-semibold text-gray-900">
-          {{ isAllComplete ? '실행 완료' : (hasInProgress || progress.completed > 0 ? '실행 중' : '실행 계획') }}
-          <span v-if="isAllComplete && totalElapsedTime !== undefined" class="font-normal text-gray-500">
-            ({{ formatTime(totalElapsedTime) }})
-          </span>
-        </h3>
+        <div>
+          <h3 class="text-sm font-semibold" :class="[isAllComplete ? 'text-green-800' : 'text-gray-900']">
+            {{ isAllComplete ? '실행 완료' : (hasInProgress || progress.completed > 0 ? '실행 중' : '실행 계획') }}
+          </h3>
+          <p v-if="isAllComplete && totalElapsedTime !== undefined" class="text-xs text-green-600">
+            총 소요 시간: {{ formatTime(totalElapsedTime) }}
+          </p>
+          <p v-else-if="!isAllComplete && progress.total > 0" class="text-xs text-gray-500">
+            {{ progress.completed }}/{{ progress.total }} 완료
+          </p>
+        </div>
       </div>
 
       <!-- Collapse Toggle -->

@@ -22,8 +22,9 @@ interface ChatMessage {
   visualization?: Visualization
   queryHistoryId?: string | null
   executionLogId?: string | null
-  reactLog?: ReActStep[]  // ReAct 모드 실행 로그
-  progressLog?: ProgressStep[]  // Deep Agent 진행 로그
+  progressLog?: ProgressStep[]
+  todos?: TodoItem[]
+  llmScore?: number | null
   timestamp: Date
 }
 
@@ -33,15 +34,11 @@ interface ProgressStep {
   message?: string
 }
 
-// ReAct 에이전트 진행 상태
-interface ReActStep {
-  step_number: number
-  phase: 'planning' | 'thinking' | 'action' | 'observation' | 'complete' | 'unknown'
-  thought?: string | null
-  action?: string | null
-  tool_name?: string | null
-  observation?: string | null
-  summary: string
+interface TodoItem {
+  id: string
+  task: string
+  status: string
+  result?: string
 }
 
 interface ModelOption {
@@ -50,16 +47,14 @@ interface ModelOption {
   description: string
 }
 
-// Deep Agent 승인 요청
+// V4 승인 요청
 interface ApprovalRequest {
-  type: 'approval_request'
-  tool: string
-  message: string
-  allowed_decisions: string[]
-  details: {
-    sql: string
-    explanation?: string
-  }
+  type: 'waiting_approval' | 'approval_request'
+  approvalType: 'plan' | 'sql'
+  message?: string
+  todos?: TodoItem[]
+  sql?: string
+  explanation?: string
   thread_id: string
 }
 
@@ -78,7 +73,6 @@ interface IntentStack {
   current_turn: number
 }
 
-// Phase 2: 대화 상태
 interface ConversationState {
   current_state: string
   state_history: string[]
@@ -90,20 +84,17 @@ interface ConversationState {
 export const AVAILABLE_MODELS: ModelOption[] = [
   { id: 'gpt-4o-mini', name: 'GPT-4o Mini', description: 'Fast & Cost-effective' },
   { id: 'gpt-4o', name: 'GPT-4o', description: 'Balanced Performance' },
-  { id: 'o1-mini', name: 'o1-mini', description: 'Advanced Reasoning' },
 ]
 
 export const useChatStore = defineStore('chat', () => {
   const messages = ref<ChatMessage[]>([])
   const currentProgress = ref<ProgressStep[]>([])
-  const reactSteps = ref<ReActStep[]>([])  // ReAct 에이전트 진행 상태
+  const currentTodos = ref<TodoItem[]>([])
   const isProcessing = ref(false)
   const sessionId = ref<string>(crypto.randomUUID())
-  const selectedModel = ref<string>('gpt-4o-mini')
-  const useReactAgent = ref<boolean>(true)  // ReAct 에이전트 모드 (기본값: On)
-  const useDeepAgent = ref<boolean>(false)  // Deep Agent 모드 (Human-in-the-Loop)
+  const selectedModel = ref<string>('gpt-4o')
 
-  // Deep Agent 승인 상태
+  // V4 승인 상태
   const approvalRequest = ref<ApprovalRequest | null>(null)
   const isWaitingForApproval = ref(false)
   const pendingAssistantMessage = ref<ChatMessage | null>(null)
@@ -114,7 +105,7 @@ export const useChatStore = defineStore('chat', () => {
   const intentStackCount = ref<number>(0)
   const isLoadingIntentStack = ref(false)
 
-  // Phase 2: 대화 상태 및 유사도
+  // Conversation state
   const conversationState = ref<ConversationState | null>(null)
   const querySimilarity = ref<number>(1.0)
 
@@ -127,30 +118,8 @@ export const useChatStore = defineStore('chat', () => {
     })
 
     isProcessing.value = true
-
-    // Initialize progress steps based on mode
-    if (useReactAgent.value) {
-      // ReAct 모드: 동적 스텝으로 진행
-      reactSteps.value = []
-      currentProgress.value = []
-    } else if (useDeepAgent.value) {
-      // Deep Agent 모드: 동적 스텝 (서버에서 step_update로 추가됨)
-      reactSteps.value = []
-      currentProgress.value = []
-    } else {
-      // LangGraph 모드: 고정 스텝
-      reactSteps.value = []
-      currentProgress.value = [
-        { node: 'schema_search', status: 'pending' },
-        { node: 'query_rewrite', status: 'pending' },
-        { node: 'query_generate', status: 'pending' },
-        { node: 'query_validate', status: 'pending' },
-        { node: 'query_execute', status: 'pending' },
-        { node: 'result_evaluate', status: 'pending' },
-        { node: 'visualize', status: 'pending' },
-        { node: 'response_generate', status: 'pending' },
-      ]
-    }
+    currentProgress.value = []
+    currentTodos.value = []
 
     let assistantMessage: ChatMessage = {
       type: 'assistant',
@@ -158,16 +127,14 @@ export const useChatStore = defineStore('chat', () => {
       timestamp: new Date(),
     }
 
-    // Timeout controller
     const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), 120000) // 2 minute timeout
+    const timeoutId = setTimeout(() => controller.abort(), 120000)
 
     try {
-      // Get current target from targets store
       const targetsStore = useTargetsStore()
       const currentTargetId = targetsStore.getCurrentTargetId()
 
-      // Use streaming endpoint
+      // V4 uses /api/chat directly
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: {
@@ -179,8 +146,8 @@ export const useChatStore = defineStore('chat', () => {
           stream: true,
           model: selectedModel.value,
           target_id: currentTargetId,
-          use_react: useReactAgent.value && !useDeepAgent.value,
-          use_deep: useDeepAgent.value,
+          require_plan_approval: true,
+          require_sql_approval: true,
         }),
         signal: controller.signal,
       })
@@ -189,7 +156,6 @@ export const useChatStore = defineStore('chat', () => {
         throw new Error(`Server error: ${response.status}`)
       }
 
-      // Handle SSE streaming
       const reader = response.body?.getReader()
       const decoder = new TextDecoder()
       let buffer = ''
@@ -202,132 +168,17 @@ export const useChatStore = defineStore('chat', () => {
 
             buffer += decoder.decode(value, { stream: true })
             const lines = buffer.split('\n')
-
-            // Keep the last incomplete line in the buffer
             buffer = lines.pop() || ''
 
             for (const line of lines) {
+              // Handle SSE format (event: type\ndata: json)
               if (line.startsWith('data: ')) {
                 try {
                   const jsonStr = line.slice(6).trim()
                   if (!jsonStr) continue
 
                   const data = JSON.parse(jsonStr)
-
-                  if (data.type === 'progress') {
-                    // LangGraph 모드: Update progress
-                    const stepIndex = currentProgress.value.findIndex(
-                      s => s.node === data.node
-                    )
-                    if (stepIndex >= 0) {
-                      currentProgress.value[stepIndex] = {
-                        node: data.node,
-                        status: data.status,
-                        message: data.data?.message,
-                      }
-                    }
-
-                    // Set next step as running
-                    if (data.status === 'completed' && stepIndex < currentProgress.value.length - 1) {
-                      currentProgress.value[stepIndex + 1].status = 'running'
-                    }
-
-                    // Capture data from specific nodes
-                    if (data.node === 'query_generate' && data.data?.sql) {
-                      assistantMessage.sql = data.data.sql
-                    }
-                  } else if (data.type === 'react_step' || data.type === 'step') {
-                    // ReAct 모드: 새로운 스텝 추가 (react_step 또는 step 타입 모두 처리)
-                    const reactStep: ReActStep = {
-                      step_number: data.data?.step_number || reactSteps.value.length + 1,
-                      phase: data.data?.phase || 'unknown',
-                      thought: data.data?.thought,
-                      action: data.data?.action,
-                      tool_name: data.data?.tool_name,
-                      observation: data.data?.observation,
-                      summary: data.data?.summary || `Step ${data.data?.step_number}`,
-                    }
-                    reactSteps.value.push(reactStep)
-
-                    // Capture SQL from sql_query tool results
-                    if (data.data?.tool_name === 'sql_query' && data.data?.phase === 'observation') {
-                      // SQL will be in the complete event
-                    }
-                  } else if (data.type === 'approval_request') {
-                    // Deep Agent 모드: 승인 요청 처리
-                    approvalRequest.value = {
-                      type: 'approval_request',
-                      tool: data.tool,
-                      message: data.message,
-                      allowed_decisions: data.allowed_decisions,
-                      details: data.details,
-                      thread_id: data.thread_id,
-                    }
-                    isWaitingForApproval.value = true
-                    pendingAssistantMessage.value = assistantMessage
-
-                    // SQL 캡처
-                    if (data.details?.sql) {
-                      assistantMessage.sql = data.details.sql
-                    }
-
-                    // 승인 대기 상태이므로 여기서 반환하지 않고 계속 진행
-                    // 나머지 처리는 approve/reject 메서드에서 수행
-                  } else if (data.type === 'step_update') {
-                    // Deep Agent 모드: 노드 진행 상황 업데이트
-                    const stepIndex = currentProgress.value.findIndex(
-                      s => s.node === data.node
-                    )
-                    if (stepIndex >= 0) {
-                      currentProgress.value[stepIndex] = {
-                        node: data.node,
-                        status: data.status,
-                        message: data.message,
-                      }
-                    } else {
-                      // Deep Agent: 새 스텝 동적 추가
-                      currentProgress.value.push({
-                        node: data.node,
-                        status: data.status,
-                        message: data.message,
-                      })
-                    }
-                  } else if (data.type === 'complete') {
-                    // ReAct 모드: output 필드, LangGraph 모드: response 필드
-                    assistantMessage.content = data.data?.response || data.data?.output || data.response || 'Query completed.'
-
-                    // ReAct 모드: 결과 데이터 처리
-                    if (data.data?.data && data.data?.columns) {
-                      assistantMessage.result = {
-                        data: data.data.data,
-                        columns: data.data.columns.map((col: string | { name: string; type: string }) =>
-                          typeof col === 'string' ? { name: col, type: 'unknown' } : col
-                        ),
-                        row_count: data.data.row_count || data.data.data?.length || 0,
-                        execution_time_ms: 0,
-                      }
-                    } else {
-                      assistantMessage.result = data.data?.result
-                    }
-
-                    // ReAct 모드: 시각화 데이터 처리
-                    if (data.data?.chart_type && data.data?.chart_config) {
-                      assistantMessage.visualization = {
-                        type: data.data.chart_type,
-                        config: data.data.chart_config,
-                      }
-                    } else {
-                      assistantMessage.visualization = data.data?.visualization
-                    }
-
-                    // SQL 캡처
-                    if (data.data?.sql) {
-                      assistantMessage.sql = data.data.sql
-                    }
-
-                    assistantMessage.queryHistoryId = data.data?.query_history_id || null
-                    assistantMessage.executionLogId = data.data?.execution_log_id || null
-                  }
+                  handleSSEEvent(data, assistantMessage)
                 } catch (parseError) {
                   console.warn('SSE parse warning:', parseError, 'Line:', line)
                 }
@@ -339,87 +190,285 @@ export const useChatStore = defineStore('chat', () => {
         }
       }
 
-      // Deep Agent 승인 대기 중이면 메시지 완료하지 않음
+      // If waiting for approval, don't finalize message
       if (isWaitingForApproval.value) {
-        // 승인/거부 처리는 approve/reject 메서드에서 수행
         return
       }
 
-      // Ensure we have some content
-      if (!assistantMessage.content) {
-        assistantMessage.content = assistantMessage.sql
-          ? 'Query executed successfully.'
-          : 'No response received.'
-      }
+      finalizeMessage(assistantMessage)
 
-      // ReAct 모드: 로그를 메시지에 저장 (결과 후에도 확인 가능)
-      if (useReactAgent.value && reactSteps.value.length > 0) {
-        assistantMessage.reactLog = [...reactSteps.value]
-      }
-
-      // Deep Agent 모드: 진행 로그를 메시지에 저장
-      if (useDeepAgent.value && currentProgress.value.length > 0) {
-        assistantMessage.progressLog = [...currentProgress.value]
-      }
-
-      // Add assistant message
-      messages.value.push(assistantMessage)
     } catch (error) {
       console.error('Chat error:', error)
-
-      // If we have partial data, still show it
-      if (assistantMessage.sql || assistantMessage.result) {
-        assistantMessage.content = assistantMessage.content ||
-          `Query completed with issues: ${error instanceof Error ? error.message : 'Unknown error'}`
-        messages.value.push(assistantMessage)
-      } else {
-        messages.value.push({
-          type: 'assistant',
-          content: error instanceof Error && error.name === 'AbortError'
-            ? 'Request timed out. Please try again.'
-            : `Error: ${error instanceof Error ? error.message : 'Unknown error'}`,
-          timestamp: new Date(),
-        })
-      }
+      handleError(error, assistantMessage)
     } finally {
       clearTimeout(timeoutId)
-
-      // isProcessing은 항상 false로 (SSE 스트림 종료됨)
       isProcessing.value = false
 
-      // Deep Agent 승인 대기가 아닌 경우에만 상태 정리
       if (!isWaitingForApproval.value) {
         currentProgress.value = []
-        reactSteps.value = []
-
-        // Fetch updated Intent Stack after message processing
         fetchIntentStack()
       }
-      // 승인 대기 중이면 currentProgress는 유지 (진행 로그 표시용)
+    }
+  }
+
+  const handleSSEEvent = (data: Record<string, unknown>, assistantMessage: ChatMessage) => {
+    const eventType = data.type as string
+
+    switch (eventType) {
+      case 'start':
+        // Agent started
+        break
+
+      case 'step_update':
+        handleStepUpdate(data)
+        break
+
+      case 'plan_created':
+        handlePlanCreated(data)
+        break
+
+      case 'waiting_approval':
+        handleWaitingApproval(data, assistantMessage)
+        break
+
+      case 'approval_request':
+        handleApprovalRequest(data, assistantMessage)
+        break
+
+      case 'todo_update':
+        handleTodoUpdate(data)
+        break
+
+      case 'subagent_start':
+        handleSubagentStart(data)
+        break
+
+      case 'subagent_complete':
+        handleSubagentComplete(data)
+        break
+
+      case 'sql_result':
+        handleSqlResult(data, assistantMessage)
+        break
+
+      case 'viz_result':
+        handleVizResult(data, assistantMessage)
+        break
+
+      case 'complete':
+        handleComplete(data, assistantMessage)
+        break
+
+      case 'error':
+        assistantMessage.content = `Error: ${data.error || 'Unknown error'}`
+        break
+
+      default:
+        console.log('Unknown SSE event type:', eventType, data)
+    }
+  }
+
+  const handleStepUpdate = (data: Record<string, unknown>) => {
+    const node = data.node as string
+    const status = data.status as ProgressStep['status']
+    const message = data.message as string | undefined
+
+    const stepIndex = currentProgress.value.findIndex(s => s.node === node)
+    if (stepIndex >= 0) {
+      currentProgress.value[stepIndex] = { node, status, message }
+    } else {
+      currentProgress.value.push({ node, status, message })
+    }
+  }
+
+  const handlePlanCreated = (data: Record<string, unknown>) => {
+    const todos = data.todos as TodoItem[] | undefined
+    if (todos) {
+      currentTodos.value = todos
+    }
+  }
+
+  const handleWaitingApproval = (data: Record<string, unknown>, assistantMessage: ChatMessage) => {
+    const approvalType = data.type === 'waiting_approval'
+      ? (data.data as Record<string, unknown>)?.type as 'plan' | 'sql' || 'plan'
+      : 'plan'
+
+    approvalRequest.value = {
+      type: 'waiting_approval',
+      approvalType,
+      todos: (data.todos || currentTodos.value) as TodoItem[],
+      thread_id: sessionId.value,
+    }
+    isWaitingForApproval.value = true
+    pendingAssistantMessage.value = assistantMessage
+  }
+
+  const handleApprovalRequest = (data: Record<string, unknown>, assistantMessage: ChatMessage) => {
+    const sql = (data.sql || (data.args as Record<string, unknown>)?.sql) as string | undefined
+
+    approvalRequest.value = {
+      type: 'approval_request',
+      approvalType: 'sql',
+      sql,
+      explanation: data.explanation as string | undefined,
+      thread_id: sessionId.value,
+    }
+    isWaitingForApproval.value = true
+    pendingAssistantMessage.value = assistantMessage
+
+    if (sql) {
+      assistantMessage.sql = sql
+    }
+  }
+
+  const handleTodoUpdate = (data: Record<string, unknown>) => {
+    const todoId = data.todo_id as string
+    const status = data.status as string
+    const result = data.result as string | undefined
+
+    const todoIndex = currentTodos.value.findIndex(t => t.id === todoId)
+    if (todoIndex >= 0) {
+      currentTodos.value[todoIndex] = {
+        ...currentTodos.value[todoIndex],
+        status,
+        result,
+      }
+    }
+  }
+
+  const handleSubagentStart = (data: Record<string, unknown>) => {
+    const subagent = data.subagent as string || data.name as string
+    currentProgress.value.push({
+      node: subagent,
+      status: 'running',
+      message: data.message as string | undefined,
+    })
+  }
+
+  const handleSubagentComplete = (data: Record<string, unknown>) => {
+    const subagent = data.subagent as string || data.name as string
+    const stepIndex = currentProgress.value.findIndex(s => s.node === subagent)
+    if (stepIndex >= 0) {
+      currentProgress.value[stepIndex].status = 'completed'
+    }
+  }
+
+  const handleSqlResult = (data: Record<string, unknown>, assistantMessage: ChatMessage) => {
+    assistantMessage.sql = data.sql as string | undefined
+    if (data.data && data.columns) {
+      assistantMessage.result = {
+        data: data.data as Record<string, unknown>[],
+        columns: (data.columns as Array<string | { name: string; type: string }>).map(col =>
+          typeof col === 'string' ? { name: col, type: 'unknown' } : col
+        ),
+        row_count: (data.row_count as number) || (data.data as unknown[])?.length || 0,
+        execution_time_ms: (data.execution_time_ms as number) || 0,
+      }
+    }
+  }
+
+  const handleVizResult = (data: Record<string, unknown>, assistantMessage: ChatMessage) => {
+    if (data.chart_type) {
+      assistantMessage.visualization = {
+        type: data.chart_type as string,
+        config: (data.chart_config || data.config || {}) as Record<string, unknown>,
+      }
+    }
+  }
+
+  const handleComplete = (data: Record<string, unknown>, assistantMessage: ChatMessage) => {
+    // Extract nested data if present
+    const completeData = (data.data || data) as Record<string, unknown>
+
+    assistantMessage.content = (completeData.response || completeData.output || 'Query completed.') as string
+
+    // SQL result
+    const sqlResult = completeData.sql_result as Record<string, unknown> | undefined
+    if (sqlResult) {
+      assistantMessage.sql = sqlResult.sql as string | undefined
+      if (sqlResult.data && sqlResult.columns) {
+        assistantMessage.result = {
+          data: sqlResult.data as Record<string, unknown>[],
+          columns: (sqlResult.columns as Array<string | { name: string; type: string }>).map(col =>
+            typeof col === 'string' ? { name: col, type: 'unknown' } : col
+          ),
+          row_count: (sqlResult.row_count as number) || 0,
+          execution_time_ms: (sqlResult.execution_time_ms as number) || 0,
+        }
+      }
+    }
+
+    // Visualization result
+    const vizResult = completeData.viz_result as Record<string, unknown> | undefined
+    if (vizResult && vizResult.chart_type) {
+      assistantMessage.visualization = {
+        type: vizResult.chart_type as string,
+        config: (vizResult.chart_config || vizResult.config || {}) as Record<string, unknown>,
+      }
+    }
+
+    // Todos
+    const todos = completeData.todos as TodoItem[] | undefined
+    if (todos) {
+      assistantMessage.todos = todos
+    }
+
+    // LLM Score
+    const llmScore = completeData.llm_score as number | undefined
+    if (llmScore !== undefined) {
+      assistantMessage.llmScore = llmScore
+    }
+  }
+
+  const finalizeMessage = (assistantMessage: ChatMessage) => {
+    if (!assistantMessage.content) {
+      assistantMessage.content = assistantMessage.sql
+        ? 'Query executed successfully.'
+        : 'No response received.'
+    }
+
+    if (currentProgress.value.length > 0) {
+      assistantMessage.progressLog = [...currentProgress.value]
+    }
+
+    if (currentTodos.value.length > 0) {
+      assistantMessage.todos = [...currentTodos.value]
+    }
+
+    messages.value.push(assistantMessage)
+  }
+
+  const handleError = (error: unknown, assistantMessage: ChatMessage) => {
+    if (assistantMessage.sql || assistantMessage.result) {
+      assistantMessage.content = assistantMessage.content ||
+        `Query completed with issues: ${error instanceof Error ? error.message : 'Unknown error'}`
+      messages.value.push(assistantMessage)
+    } else {
+      messages.value.push({
+        type: 'assistant',
+        content: error instanceof Error && error.name === 'AbortError'
+          ? 'Request timed out. Please try again.'
+          : `Error: ${error instanceof Error ? error.message : 'Unknown error'}`,
+        timestamp: new Date(),
+      })
     }
   }
 
   const clearMessages = () => {
     messages.value = []
     sessionId.value = crypto.randomUUID()
-    // Clear Intent Stack state when starting new session
     intentStack.value = null
     intentStackSummary.value = ''
     intentStackCount.value = 0
-    // Phase 2: 대화 상태 초기화
     conversationState.value = null
     querySimilarity.value = 1.0
+    currentTodos.value = []
   }
 
   const setModel = (modelId: string) => {
     selectedModel.value = modelId
   }
 
-  const setUseReact = (enabled: boolean) => {
-    useReactAgent.value = enabled
-  }
-
-  // Fetch Intent Stack from server
   const fetchIntentStack = async () => {
     if (!sessionId.value) return
 
@@ -431,7 +480,6 @@ export const useChatStore = defineStore('chat', () => {
         intentStack.value = data.intent_stack
         intentStackSummary.value = data.summary
         intentStackCount.value = data.intent_count
-        // Phase 2: 대화 상태 및 유사도
         conversationState.value = data.conversation_state
         querySimilarity.value = data.query_similarity ?? 1.0
       }
@@ -442,7 +490,6 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  // Reset Intent Stack
   const resetIntentStack = async () => {
     if (!sessionId.value) return
 
@@ -466,43 +513,27 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  // Deep Agent 모드 설정
-  const setUseDeep = (enabled: boolean) => {
-    useDeepAgent.value = enabled
-    // Deep Agent와 ReAct는 상호 배타적
-    if (enabled) {
-      useReactAgent.value = false
-    }
-  }
-
-  // Deep Agent 승인 처리
+  // V4 승인 처리
   const approveExecution = async () => {
     if (!approvalRequest.value) return
-
     await processApproval('approve')
   }
 
-  // Deep Agent SQL 수정 후 승인
   const editAndApprove = async (editedSql: string) => {
     if (!approvalRequest.value) return
-
     await processApproval('edit', editedSql)
   }
 
-  // Deep Agent 거부
   const rejectExecution = async (feedback: string = '') => {
     if (!approvalRequest.value) return
-
     await processApproval('reject', undefined, feedback)
   }
 
-  // 승인/거부 처리 공통 함수
   const processApproval = async (
     decision: 'approve' | 'edit' | 'reject',
     editedSql?: string,
     feedback?: string
   ) => {
-    // 이미 처리 중이거나 승인 요청이 없으면 무시 (중복 실행 방지)
     if (!approvalRequest.value || isProcessing.value) return
 
     isProcessing.value = true
@@ -523,7 +554,6 @@ export const useChatStore = defineStore('chat', () => {
         throw new Error(`Approval failed: ${response.status}`)
       }
 
-      // SSE 스트림 처리
       const reader = response.body?.getReader()
       const decoder = new TextDecoder()
       let buffer = ''
@@ -550,41 +580,7 @@ export const useChatStore = defineStore('chat', () => {
                   if (!jsonStr) continue
 
                   const data = JSON.parse(jsonStr)
-
-                  if (data.type === 'step_update') {
-                    const stepIndex = currentProgress.value.findIndex(
-                      s => s.node === data.node
-                    )
-                    if (stepIndex >= 0) {
-                      currentProgress.value[stepIndex] = {
-                        node: data.node,
-                        status: data.status,
-                        message: data.message,
-                      }
-                    } else {
-                      // Deep Agent: 새 스텝 동적 추가
-                      currentProgress.value.push({
-                        node: data.node,
-                        status: data.status,
-                        message: data.message,
-                      })
-                    }
-                  } else if (data.type === 'validation_error') {
-                    // 수정된 SQL 검증 실패
-                    assistantMessage.content = data.message
-                  } else if (data.type === 'alternative_suggestion') {
-                    // 거부 시 대안 제시
-                    assistantMessage.content = `거부되었습니다. 대안:\n${data.suggestions.map((s: string) => `- ${s}`).join('\n')}`
-                  } else if (data.type === 'complete') {
-                    assistantMessage.content = data.response || 'Query completed.'
-                    assistantMessage.sql = data.sql
-                    assistantMessage.result = data.result
-                    assistantMessage.visualization = data.visualization
-                    assistantMessage.queryHistoryId = data.query_history_id || null
-                    assistantMessage.executionLogId = data.execution_log_id || null
-                  } else if (data.type === 'error') {
-                    assistantMessage.content = `Error: ${data.error}`
-                  }
+                  handleSSEEvent(data, assistantMessage)
                 } catch (parseError) {
                   console.warn('SSE parse warning:', parseError, 'Line:', line)
                 }
@@ -596,18 +592,7 @@ export const useChatStore = defineStore('chat', () => {
         }
       }
 
-      // Deep Agent 진행 로그 저장
-      if (currentProgress.value.length > 0) {
-        assistantMessage.progressLog = [...currentProgress.value]
-      }
-
-      // 메시지 추가
-      if (!assistantMessage.content) {
-        assistantMessage.content = decision === 'reject'
-          ? 'SQL 실행이 거부되었습니다.'
-          : 'Query completed.'
-      }
-      messages.value.push(assistantMessage)
+      finalizeMessage(assistantMessage)
 
     } catch (error) {
       console.error('Approval error:', error)
@@ -617,19 +602,16 @@ export const useChatStore = defineStore('chat', () => {
         timestamp: new Date(),
       })
     } finally {
-      // 상태 초기화
       approvalRequest.value = null
       isWaitingForApproval.value = false
       pendingAssistantMessage.value = null
       isProcessing.value = false
       currentProgress.value = []
-
-      // Intent Stack 갱신
+      currentTodos.value = []
       fetchIntentStack()
     }
   }
 
-  // 승인 다이얼로그 닫기 (취소)
   const cancelApproval = () => {
     approvalRequest.value = null
     isWaitingForApproval.value = false
@@ -640,13 +622,11 @@ export const useChatStore = defineStore('chat', () => {
   return {
     messages,
     currentProgress,
-    reactSteps,  // ReAct 에이전트 진행 상태
+    currentTodos,
     isProcessing,
     sessionId,
     selectedModel,
-    useReactAgent,  // ReAct 에이전트 모드
-    useDeepAgent,   // Deep Agent 모드 (Human-in-the-Loop)
-    // Deep Agent 승인 상태
+    // V4 승인 상태
     approvalRequest,
     isWaitingForApproval,
     // Intent Stack
@@ -654,16 +634,14 @@ export const useChatStore = defineStore('chat', () => {
     intentStackSummary,
     intentStackCount,
     isLoadingIntentStack,
-    // Phase 2: 대화 상태 및 유사도
+    // Conversation state
     conversationState,
     querySimilarity,
     // Actions
     sendMessage,
     clearMessages,
     setModel,
-    setUseReact,  // ReAct 모드 토글
-    setUseDeep,   // Deep Agent 모드 토글
-    // Deep Agent 승인 액션
+    // V4 승인 액션
     approveExecution,
     editAndApprove,
     rejectExecution,

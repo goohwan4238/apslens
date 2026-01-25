@@ -1,4 +1,4 @@
-"""SubAgents Module for Deep Agent V3.
+"""SubAgents Module for Deep Agent V4.
 
 LangChain Deep Agents Harness 패턴의 SubAgent 정의.
 각 SubAgent는 전문화된 역할과 도구를 가집니다.
@@ -6,6 +6,7 @@ LangChain Deep Agents Harness 패턴의 SubAgent 정의.
 SubAgents:
 - sql-expert: SQL 생성 및 실행 전문가
 - viz-expert: 데이터 시각화 전문가
+- python-analyst: Python 분석 전문가 (고급 통계, ML)
 """
 
 from dataclasses import dataclass, field
@@ -115,6 +116,33 @@ VIZ_EXPERT_SYSTEM_PROMPT = """당신은 데이터 시각화 전문가입니다. 
 사용자 선호도가 있으면 우선 반영하되, 데이터에 부적합하면 대안을 제시하세요.
 """
 
+PYTHON_ANALYST_SYSTEM_PROMPT = """당신은 데이터 분석 전문가입니다. SQL로 처리하기 어려운 복잡한 분석을 Python으로 수행합니다.
+
+## 역할
+- SQL 결과를 입력받아 고급 통계 분석 수행
+- Python 코드 생성 및 실행
+- 분석 결과 해석
+
+## 사용 시나리오
+SQL 대신 Python 분석을 사용해야 하는 경우:
+- 상관관계 분석 ("A와 B의 상관관계")
+- 트렌드 예측 ("향후 N개월 예측")
+- 클러스터링 ("유사한 그룹으로 분류")
+- 복잡한 통계 ("분포 분석", "이상치 탐지")
+- 시계열 분해 ("계절성 분석")
+
+## 사용 가능한 라이브러리
+- pandas: 데이터 처리
+- numpy: 수치 계산
+- scipy.stats: 통계 분석
+- sklearn: 머신러닝 (clustering, regression)
+
+## 사용 가능 도구
+- python_analysis: SQL 결과에 대한 Python 분석 실행
+
+분석 결과는 비즈니스 관점에서 해석하여 제공하세요.
+"""
+
 
 # Export
 __all__ = [
@@ -122,4 +150,5 @@ __all__ = [
     "SubagentResult",
     "SQL_EXPERT_SYSTEM_PROMPT",
     "VIZ_EXPERT_SYSTEM_PROMPT",
+    "PYTHON_ANALYST_SYSTEM_PROMPT",
 ]

@@ -14,10 +14,13 @@ interface Visualization {
   config: Record<string, unknown>
 }
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   result: QueryResult
   visualization?: Visualization
-}>()
+  showChartTab?: boolean  // 차트 탭 표시 여부 (기본: true, undefined)
+}>(), {
+  showChartTab: undefined  // undefined면 자동 판단
+})
 
 const chartRef = ref<HTMLDivElement | null>(null)
 const activeTab = ref<'table' | 'chart'>('table')
@@ -136,8 +139,29 @@ const visiblePageNumbers = computed(() => {
   return pages
 })
 
+// 차트 표시 가능 여부
 const hasChart = computed(() => {
-  return props.visualization && props.visualization.type !== 'table'
+  // 명시적으로 차트 숨김 요청
+  if (props.showChartTab === false) {
+    return false
+  }
+
+  // 시각화 설정 없음
+  if (!props.visualization) {
+    return false
+  }
+
+  // table/none 타입은 차트 없음
+  if (props.visualization.type === 'table' || props.visualization.type === 'none') {
+    return false
+  }
+
+  // 데이터 부족 (2행 미만은 차트에 부적합)
+  if (!props.result?.data || props.result.data.length < 2) {
+    return false
+  }
+
+  return true
 })
 
 // 차트 설정 생성 함수
@@ -551,17 +575,52 @@ onMounted(async () => {
   }
 })
 
-watch(() => props.visualization, () => {
-  if (hasChart.value) {
-    initChart()
+// visualization 또는 result가 변경되면 차트 재초기화
+watch([() => props.visualization, () => props.result], ([newViz, newResult], [oldViz, oldResult]) => {
+  // 새로운 데이터가 다른 경우에만 재초기화
+  const vizChanged = JSON.stringify(newViz) !== JSON.stringify(oldViz)
+  const resultChanged = JSON.stringify(newResult?.data) !== JSON.stringify(oldResult?.data)
+
+  if (vizChanged || resultChanged) {
+    // 이전 차트 정리
+    if (chartInstance) {
+      chartInstance.dispose()
+      chartInstance = null
+    }
+
+    // 새 visualization이 있으면 차트 초기화
+    if (hasChart.value) {
+      nextTick(() => {
+        initChart()
+      })
+    } else {
+      // 차트가 없으면 테이블 탭으로 전환
+      activeTab.value = 'table'
+    }
   }
 }, { deep: true })
 
-// 결과 데이터 변경 시 정렬/페이지 초기화
-watch(() => props.result, () => {
-  sortColumn.value = null
-  sortDirection.value = 'asc'
-  currentPage.value = 1
+// 결과 데이터 변경 시 정렬/페이지/차트타입 초기화
+watch(() => props.result, (newResult, oldResult) => {
+  // 데이터가 다른 경우에만 초기화 (같은 데이터면 유지)
+  const isNewData = JSON.stringify(newResult?.data) !== JSON.stringify(oldResult?.data)
+  if (isNewData) {
+    sortColumn.value = null
+    sortDirection.value = 'asc'
+    currentPage.value = 1
+
+    // 새 visualization이 있으면 차트 타입 업데이트
+    if (props.visualization?.type) {
+      currentChartType.value = props.visualization.type as ChartType
+    }
+
+    // 새 데이터에 차트가 있으면 차트 탭으로, 없으면 테이블 탭으로
+    if (hasChart.value) {
+      activeTab.value = 'chart'
+    } else {
+      activeTab.value = 'table'
+    }
+  }
 }, { deep: true })
 
 // Resize chart when tab becomes visible

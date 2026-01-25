@@ -36,7 +36,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api import chat, schema, query, health, feedback, prompts, logs, keyword_mappings, targets, standard_columns, domain_knowledge, deep_chat, deep_chat_v4
+from app.api import chat, schema, query, health, feedback, prompts, logs, keyword_mappings, targets, standard_columns, domain_knowledge, deep_chat_v4
 from app.config import get_settings
 from app.services.database import init_db, close_db
 from app.services.vector_store import init_vector_store, VectorStoreService
@@ -138,7 +138,6 @@ def create_app() -> FastAPI:
     app.include_router(targets.router, tags=["Targets"])
     app.include_router(standard_columns.router, tags=["Standard Columns"])
     app.include_router(domain_knowledge.router, tags=["Domain Knowledge"])
-    app.include_router(deep_chat.router, tags=["Deep Chat"])
     app.include_router(deep_chat_v4.router, tags=["Deep Chat V4"])
 
     # ========================================================================

@@ -1,11 +1,21 @@
-"""LangGraph SQL Agent module."""
+"""Agent module - V4 only.
 
-from app.agents.graph import create_sql_agent, run_sql_agent, run_sql_agent_stream
-from app.agents.state import AgentState
+Deep Agent V4를 기반으로 한 에이전트 모듈입니다.
+모든 레거시 에이전트 (LangGraph, ReAct, Deep V1/V2/V3)는 제거되었습니다.
+"""
+
+from app.agents.deep import (
+    create_deep_agent_v4,
+    DeepAgentV4Config,
+    SSEAdapter,
+    SSEEvent,
+    SSEEventType,
+)
 
 __all__ = [
-    "AgentState",
-    "create_sql_agent",
-    "run_sql_agent",
-    "run_sql_agent_stream",
+    "create_deep_agent_v4",
+    "DeepAgentV4Config",
+    "SSEAdapter",
+    "SSEEvent",
+    "SSEEventType",
 ]

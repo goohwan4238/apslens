@@ -582,6 +582,55 @@ class DomainKnowledgeService:
 
             return grouped
 
+    async def search_column_codes_by_display_name(
+        self,
+        query: str,
+        limit: int = 10,
+    ) -> List[ColumnValueCodeResponse]:
+        """Search column value codes by display_name or description.
+
+        사용자가 한국어로 검색했을 때 (예: "전자제품") 해당하는
+        코드 값을 찾아 관련 테이블 정보를 반환합니다.
+
+        Args:
+            query: 검색어 (한국어 display_name 또는 영어 code_value)
+            limit: 최대 반환 개수
+
+        Returns:
+            List of matching ColumnValueCodeResponse
+        """
+        async with await get_session() as session:
+            # Search in display_name, description, and code_value
+            search_pattern = f"%{query}%"
+
+            db_query = select(ColumnValueCodeModel).where(
+                ColumnValueCodeModel.is_active == True,
+                or_(
+                    ColumnValueCodeModel.display_name.ilike(search_pattern),
+                    ColumnValueCodeModel.description.ilike(search_pattern),
+                    ColumnValueCodeModel.code_value.ilike(search_pattern),
+                )
+            )
+
+            if self.target_id:
+                db_query = db_query.where(
+                    or_(
+                        ColumnValueCodeModel.target_id == self.target_id,
+                        ColumnValueCodeModel.target_id.is_(None)
+                    )
+                )
+
+            db_query = db_query.order_by(
+                ColumnValueCodeModel.table_name,
+                ColumnValueCodeModel.column_name,
+                ColumnValueCodeModel.sort_order,
+            ).limit(limit)
+
+            result = await session.execute(db_query)
+            codes = result.scalars().all()
+
+            return [ColumnValueCodeResponse(**c.to_dict()) for c in codes]
+
     async def build_domain_context(
         self,
         query: str,

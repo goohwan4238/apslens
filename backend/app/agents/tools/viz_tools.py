@@ -940,26 +940,53 @@ def generate_chart_config_impl(
         })
 
     elif chart_type == "scatter":
-        x_column = analysis["numeric_columns"][0] if analysis["numeric_columns"] else columns[0]
-        y_column = (
-            analysis["numeric_columns"][1]
-            if len(analysis["numeric_columns"]) > 1
-            else columns[1] if len(columns) > 1 else columns[0]
-        )
+        numeric_cols = analysis["numeric_columns"]
+
+        # Scatter chart requires at least 2 numeric columns for meaningful X/Y axes
+        if len(numeric_cols) >= 2:
+            x_column = numeric_cols[0]
+            y_column = numeric_cols[1]
+        elif len(numeric_cols) == 1:
+            # Only 1 numeric column - cannot create proper scatter plot
+            # Fall back to using category column for X if available
+            x_column = (
+                analysis["categorical_columns"][0]
+                if analysis["categorical_columns"]
+                else columns[0]
+            )
+            y_column = numeric_cols[0]
+            print(f"[VIZ-DEBUG] Scatter: only 1 numeric column, using {x_column} for X, {y_column} for Y")
+        else:
+            # No numeric columns - use first two columns
+            x_column = columns[0] if columns else "x"
+            y_column = columns[1] if len(columns) > 1 else columns[0]
+            print(f"[VIZ-DEBUG] Scatter: no numeric columns, fallback to {x_column}, {y_column}")
 
         x_column_display = x_column.replace("_", " ").title()
         y_column_display = y_column.replace("_", " ").title()
 
-        # Find a label column if available (first categorical column)
-        label_column = (
-            analysis["categorical_columns"][0]
-            if analysis["categorical_columns"]
-            else None
-        )
+        # Find a label column if available (first categorical column not used as X)
+        label_column = None
+        if analysis["categorical_columns"]:
+            for cat_col in analysis["categorical_columns"]:
+                if cat_col != x_column:
+                    label_column = cat_col
+                    break
 
         scatter_data = []
         for row in data:
-            point = [row.get(x_column, 0), row.get(y_column, 0)]
+            x_val = row.get(x_column, 0)
+            y_val = row.get(y_column, 0)
+            # Convert to numeric if string
+            try:
+                x_val = float(x_val) if isinstance(x_val, str) else x_val
+            except (ValueError, TypeError):
+                x_val = 0
+            try:
+                y_val = float(y_val) if isinstance(y_val, str) else y_val
+            except (ValueError, TypeError):
+                y_val = 0
+            point = [x_val, y_val]
             if label_column:
                 point.append(str(row.get(label_column, "")))
             scatter_data.append(point)

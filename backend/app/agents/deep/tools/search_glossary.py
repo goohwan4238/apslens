@@ -172,7 +172,30 @@ class SearchGlossaryTool:
                 if entry.related_tables:
                     related_tables.update(entry.related_tables)
 
-            # 3. Hybrid search for additional tables
+            # 3. Search column value codes by display_name (Korean → English mapping)
+            # 예: "전자제품" 검색 → products.category = 'Electronics' 매핑 발견
+            matched_column_codes = []
+            try:
+                column_code_matches = await self.domain_service.search_column_codes_by_display_name(
+                    query=query,
+                    limit=10
+                )
+                for code in column_code_matches:
+                    related_tables.add(code.table_name)
+                    matched_column_codes.append({
+                        "table_name": code.table_name,
+                        "column_name": code.column_name,
+                        "code_value": code.code_value,
+                        "display_name": code.display_name,
+                    })
+                    logger.info(
+                        f"[SearchGlossary] Found column code mapping: "
+                        f"{code.display_name} → {code.table_name}.{code.column_name} = '{code.code_value}'"
+                    )
+            except Exception as e:
+                logger.warning(f"Column code search failed: {e}")
+
+            # 4. Hybrid search for additional tables
             hybrid_results = []
             try:
                 search_results = await self.keyword_service.hybrid_search(
@@ -239,7 +262,13 @@ class SearchGlossaryTool:
         matched_terms: List[Dict],
         related_tables: List[str]
     ) -> str:
-        """Build domain context string for SQL generation."""
+        """Build domain context string for SQL generation.
+
+        Includes:
+        - Matched glossary terms with definitions
+        - Column value codes (Korean ↔ English mappings)
+        - Related tables
+        """
         context_parts = []
 
         if matched_terms:
@@ -255,6 +284,26 @@ class SearchGlossaryTool:
                     context_parts.append(f"- 관련 테이블: {', '.join(term['related_tables'])}")
                 if term.get('related_columns'):
                     context_parts.append(f"- 관련 컬럼: {', '.join(term['related_columns'])}")
+
+        # Add column value codes for related tables (Korean ↔ English mappings)
+        if related_tables:
+            try:
+                column_codes = await self.domain_service.get_column_codes_for_tables(related_tables)
+                if column_codes:
+                    context_parts.append("\n## 컬럼 값 코드 (한국어 ↔ 영어 매핑)")
+                    context_parts.append("**중요**: SQL WHERE 조건에서 반드시 code_value(영문)를 사용하세요!")
+                    for table_name, columns in column_codes.items():
+                        for column_name, codes in columns.items():
+                            context_parts.append(f"\n### {table_name}.{column_name}")
+                            for code in codes:
+                                code_line = f"- `'{code.code_value}'`"
+                                if code.display_name:
+                                    code_line += f" = {code.display_name}"
+                                if code.description:
+                                    code_line += f" ({code.description})"
+                                context_parts.append(code_line)
+            except Exception as e:
+                logger.warning(f"Failed to get column codes: {e}")
 
         if related_tables:
             context_parts.append(f"\n## 관련 테이블")

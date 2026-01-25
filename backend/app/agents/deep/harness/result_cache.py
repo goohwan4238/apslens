@@ -77,11 +77,13 @@ class ThreadResultCache:
     thread_id: str
     sql_result: Optional[Dict[str, Any]] = None
     viz_result: Optional[Dict[str, Any]] = None
+    python_result: Optional[Dict[str, Any]] = None
     domain_context: Optional[str] = None
 
     # Additional metadata
     sql_execution_count: int = 0
     viz_execution_count: int = 0
+    python_execution_count: int = 0
 
     def set_sql_result(self, result: Dict[str, Any]) -> None:
         """Store SQL query result."""
@@ -103,6 +105,16 @@ class ThreadResultCache:
         """Retrieve visualization result."""
         return self.viz_result
 
+    def set_python_result(self, result: Dict[str, Any]) -> None:
+        """Store Python analysis result."""
+        self.python_result = result
+        self.python_execution_count += 1
+        logger.debug(f"[ResultCache:{self.thread_id}] Python result cached (count={self.python_execution_count})")
+
+    def get_python_result(self) -> Optional[Dict[str, Any]]:
+        """Retrieve Python analysis result."""
+        return self.python_result
+
     def set_domain_context(self, context: str) -> None:
         """Store domain context from search_glossary."""
         self.domain_context = context
@@ -115,6 +127,7 @@ class ThreadResultCache:
         """Clear all cached results."""
         self.sql_result = None
         self.viz_result = None
+        self.python_result = None
         self.domain_context = None
         logger.debug(f"[ResultCache:{self.thread_id}] Cache cleared")
 

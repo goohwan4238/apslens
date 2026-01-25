@@ -104,18 +104,14 @@ const isPlanApproval = computed(() =>
   deepChatStore.isWaitingForApproval && deepChatStore.approvalRequest?.type === 'plan'
 )
 
-// Progress 표시 여부 (처리 중이거나 todos가 있고 마지막 메시지가 user인 경우)
+// Progress 표시 여부 - 처리 중일 때 실시간 progress 표시
 const shouldShowProgress = computed(() => {
   const isNotWaitingPlan = !isPlanApproval.value
   const isProcessing = deepChatStore.isProcessing
   const hasTodos = deepChatStore.todos.length > 0
 
-  // 마지막 메시지가 user인지 확인 (assistant 응답이 아직 없는 경우)
-  const lastMessage = deepChatStore.messages[deepChatStore.messages.length - 1]
-  const lastIsUser = lastMessage?.type === 'user'
-
-  // 처리 중이거나, todos가 있고 마지막 메시지가 user인 경우 표시
-  return isNotWaitingPlan && (isProcessing || (hasTodos && lastIsUser))
+  // 처리 중이고 todos가 있는 경우 실시간 progress 표시
+  return isNotWaitingPlan && isProcessing && hasTodos
 })
 
 // 현재 progress가 완료 상태인지
@@ -123,15 +119,56 @@ const isProgressComplete = computed(() => {
   return !deepChatStore.isProcessing && deepChatStore.todos.length > 0
 })
 
+// 완료된 progress를 표시해야 하는지 - 처리 완료 후 메시지에 저장되기 전까지 표시
+const shouldShowCompletedProgress = computed(() => {
+  // 처리 중이면 표시 안함 (shouldShowProgress가 담당)
+  if (deepChatStore.isProcessing) return false
+
+  // todos가 없으면 표시 안함
+  if (deepChatStore.todos.length === 0) return false
+
+  // 마지막 메시지가 이미 이 todos를 가지고 있으면 표시 안함 (중복 방지)
+  const messages = deepChatStore.messages
+  if (messages.length > 0) {
+    const lastMessage = messages[messages.length - 1]
+    if (lastMessage.type === 'assistant' && lastMessage.todos && lastMessage.todos.length > 0) {
+      // 이미 메시지에 저장되었으면 표시 안함
+      return false
+    }
+  }
+
+  // 처리 완료되고 todos가 있지만 아직 메시지에 저장 안됐으면 표시
+  return true
+})
+
 // 현재 진행 중인 step 메시지
 const currentStepMessage = computed(() => {
-  const running = deepChatStore.stepProgress.find(s => s.status === 'running')
-  if (running) return running.message || `${running.node} 처리 중...`
-
+  // 1. SubAgent가 실행 중이면 우선 표시
   const runningSubAgent = deepChatStore.subAgentProgress.find(s => s.status === 'running')
-  if (runningSubAgent) return `${runningSubAgent.name} 실행 중...`
+  if (runningSubAgent) {
+    const agentNames: Record<string, string> = {
+      'sql-expert': 'SQL 쿼리 생성 및 실행',
+      'viz-expert': '시각화 생성',
+      'python-analyst': 'Python 분석 실행',
+    }
+    return agentNames[runningSubAgent.name] || `${runningSubAgent.name} 실행 중`
+  }
 
-  return '처리 중...'
+  // 2. Step이 실행 중이면 표시
+  const running = deepChatStore.stepProgress.find(s => s.status === 'running')
+  if (running) {
+    return running.message || `${running.node} 처리 중...`
+  }
+
+  // 3. Phase 기반 기본 메시지
+  const phaseMessages: Record<string, string> = {
+    planning: '질문 분석 및 계획 수립 중...',
+    waiting_plan: '계획 승인 대기 중',
+    executing: '작업 실행 중...',
+    waiting_sql: 'SQL 승인 대기 중',
+    synthesizing: '결과 종합 중...',
+  }
+  return phaseMessages[deepChatStore.currentPhase] || '처리 중...'
 })
 
 // 사용자 메시지 다음의 어시스턴트 메시지 찾기
@@ -141,10 +178,87 @@ const getNextAssistantMessage = (userMessageIndex: number) => {
   if (userMessageIndex + 1 < messages.length) {
     const nextMessage = messages[userMessageIndex + 1]
     if (nextMessage.type === 'assistant') {
+      console.log(`[DeepChatView] getNextAssistantMessage(${userMessageIndex}) - found assistant, todos:`, nextMessage.todos?.length || 0)
       return nextMessage
     }
   }
+  console.log(`[DeepChatView] getNextAssistantMessage(${userMessageIndex}) - not found`)
   return null
+}
+
+// 메시지에 저장된 todos 확인 (디버깅용 computed)
+const lastMessageTodos = computed(() => {
+  const messages = deepChatStore.messages
+  if (messages.length > 0) {
+    const lastMsg = messages[messages.length - 1]
+    if (lastMsg.type === 'assistant') {
+      return lastMsg.todos?.length || 0
+    }
+  }
+  return -1  // assistant 메시지가 아님
+})
+
+// 디버깅: 메시지와 todos 상태 모니터링
+watch(
+  () => deepChatStore.messages.length,
+  (newLen) => {
+    if (newLen > 0) {
+      const lastMsg = deepChatStore.messages[newLen - 1]
+      console.log('[DeepChatView] messages changed, count:', newLen)
+      console.log('[DeepChatView] last message type:', lastMsg.type, 'todos:', lastMsg.todos?.length || 0)
+    }
+  }
+)
+
+// 디버깅: isProcessing 상태 모니터링
+watch(
+  () => deepChatStore.isProcessing,
+  (isProcessing) => {
+    console.log('[DeepChatView] isProcessing changed:', isProcessing)
+    console.log('[DeepChatView] shouldShowProgress:', shouldShowProgress.value)
+    console.log('[DeepChatView] shouldShowCompletedProgress:', shouldShowCompletedProgress.value)
+    console.log('[DeepChatView] store todos.length:', deepChatStore.todos.length)
+    console.log('[DeepChatView] lastMessageTodos:', lastMessageTodos.value)
+  }
+)
+
+// 디버깅: messages 변경 시 todos 상태 확인
+watch(
+  () => deepChatStore.messages,
+  (messages) => {
+    if (messages.length > 0) {
+      const lastMsg = messages[messages.length - 1]
+      console.log('[DeepChatView] messages deep watch - last message:', {
+        type: lastMsg.type,
+        todosCount: lastMsg.todos?.length || 0,
+        hasTodos: !!lastMsg.todos,
+        todosDetails: lastMsg.todos?.slice(0, 2).map(t => ({ id: t.id, status: t.status }))
+      })
+    }
+  },
+  { deep: true }
+)
+
+// 로그 인자를 간결하게 포맷
+const formatLogArgs = (args: unknown): string => {
+  if (!args) return ''
+  try {
+    const str = typeof args === 'string' ? args : JSON.stringify(args)
+    return str.length > 80 ? str.slice(0, 80) + '...' : str
+  } catch {
+    return String(args).slice(0, 80)
+  }
+}
+
+// SubAgent 이름을 읽기 쉽게 포맷
+const formatSubagentName = (name: string | undefined): string => {
+  if (!name) return 'Unknown'
+  const names: Record<string, string> = {
+    'sql-expert': 'SQL Expert',
+    'viz-expert': 'Visualization Expert',
+    'python-analyst': 'Python Analyst',
+  }
+  return names[name] || name
 }
 
 onMounted(() => {
@@ -304,74 +418,296 @@ onMounted(() => {
           class="w-full"
         />
 
-        <!-- Result Viewer (어시스턴트 메시지 아래) -->
+        <!-- 복수 결과 표시 (V5) -->
+        <template v-if="message.type === 'assistant' && message.sqlResults && message.sqlResults.length > 0">
+          <div
+            v-for="(sqlResult, ridx) in message.sqlResults"
+            :key="`sql-result-${index}-${ridx}`"
+            class="w-full mb-4"
+          >
+            <!-- 단계 헤더 -->
+            <div class="flex items-center gap-2 mb-2">
+              <span class="px-2 py-0.5 bg-blue-100 text-blue-700 text-xs font-medium rounded">
+                Step {{ ridx + 1 }}
+              </span>
+              <span class="text-sm font-medium text-gray-700">
+                {{ sqlResult.stepContext }}
+              </span>
+            </div>
+
+            <!-- SQL 쿼리 (접힌 상태) -->
+            <details v-if="sqlResult.sql" class="mb-2 sql-details">
+              <summary class="flex items-center gap-2 cursor-pointer py-1.5 px-2 bg-gray-50 hover:bg-gray-100 rounded transition-colors select-none text-xs text-gray-600">
+                <svg class="w-3 h-3 transition-transform details-arrow" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
+                </svg>
+                SQL 쿼리
+              </summary>
+              <pre class="mt-1 p-2 bg-gray-800 text-gray-100 text-xs rounded overflow-x-auto"><code>{{ sqlResult.sql }}</code></pre>
+            </details>
+
+            <!-- 결과 표시 -->
+            <ResultViewer
+              v-if="sqlResult.result?.data?.length > 0"
+              :result="sqlResult.result"
+              :visualization="sqlResult.visualization"
+              :showChartTab="sqlResult.visualization?.type !== 'table' && sqlResult.visualization?.type !== 'none'"
+            />
+          </div>
+        </template>
+
+        <!-- Python 분석 결과 표시 (V5) -->
+        <template v-if="message.type === 'assistant' && message.pythonResults && message.pythonResults.length > 0">
+          <div
+            v-for="(pythonResult, pidx) in message.pythonResults"
+            :key="`python-result-${index}-${pidx}`"
+            class="w-full mb-4"
+          >
+            <!-- 단계 헤더 -->
+            <div class="flex items-center gap-2 mb-2">
+              <span class="px-2 py-0.5 bg-purple-100 text-purple-700 text-xs font-medium rounded flex items-center gap-1">
+                <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+                </svg>
+                Python
+              </span>
+              <span class="text-sm font-medium text-gray-700">
+                {{ pythonResult.stepContext }}
+              </span>
+              <span
+                :class="pythonResult.success ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'"
+                class="px-1.5 py-0.5 text-xs rounded"
+              >
+                {{ pythonResult.success ? '성공' : '실패' }}
+              </span>
+            </div>
+
+            <!-- 분석 유형 -->
+            <div class="mb-2 text-xs text-gray-500">
+              분석 유형: <span class="font-medium text-gray-700">{{ pythonResult.analysisType }}</span>
+            </div>
+
+            <!-- Python 코드 (접힌 상태) -->
+            <details v-if="pythonResult.code" class="mb-2 python-details">
+              <summary class="flex items-center gap-2 cursor-pointer py-1.5 px-2 bg-purple-50 hover:bg-purple-100 rounded transition-colors select-none text-xs text-purple-600">
+                <svg class="w-3 h-3 transition-transform details-arrow" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
+                </svg>
+                Python 코드
+              </summary>
+              <pre class="mt-1 p-2 bg-gray-900 text-green-400 text-xs rounded overflow-x-auto"><code>{{ pythonResult.code }}</code></pre>
+            </details>
+
+            <!-- 분석 결과 출력 -->
+            <div v-if="pythonResult.output && Object.keys(pythonResult.output).length > 0" class="mb-3">
+              <details class="python-details">
+                <summary class="flex items-center gap-2 cursor-pointer py-1.5 px-2 bg-gray-50 hover:bg-gray-100 rounded transition-colors select-none text-xs text-gray-600">
+                  <svg class="w-3 h-3 transition-transform details-arrow" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
+                  </svg>
+                  분석 출력
+                </summary>
+                <pre class="mt-1 p-2 bg-gray-800 text-gray-100 text-xs rounded overflow-x-auto"><code>{{ JSON.stringify(pythonResult.output, null, 2) }}</code></pre>
+              </details>
+            </div>
+
+            <!-- 해석 (interpretation) -->
+            <div v-if="pythonResult.interpretation" class="p-3 bg-purple-50 rounded-lg border border-purple-100">
+              <div class="flex items-start gap-2">
+                <svg class="w-4 h-4 text-purple-500 mt-0.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                <div class="text-sm text-gray-700 whitespace-pre-wrap">{{ pythonResult.interpretation }}</div>
+              </div>
+            </div>
+          </div>
+        </template>
+
+        <!-- 단일 결과 표시 (호환성) -->
         <ResultViewer
-          v-if="message.type === 'assistant' && message.result"
+          v-else-if="message.type === 'assistant' && message.result && message.result.data && message.result.data.length > 0"
           :result="message.result"
           :visualization="message.visualization"
+          :key="`result-${index}`"
           class="w-full"
         />
+
+        <!-- 상세 실행 로그 (V5) - 핵심 이벤트만 -->
+        <details
+          v-if="message.type === 'assistant' && message.debugLogs && message.debugLogs.length > 0"
+          class="w-full mt-3 debug-details"
+        >
+          <summary class="flex items-center gap-2 cursor-pointer py-2 px-3 bg-gray-50 hover:bg-gray-100 rounded-lg transition-colors select-none text-sm text-gray-600">
+            <svg class="w-4 h-4 transition-transform details-arrow" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
+            </svg>
+            <span class="font-medium">실행 로그 보기</span>
+            <span class="text-xs text-gray-400">({{ message.debugLogs.length }}개 단계)</span>
+          </summary>
+          <div class="mt-2 max-h-96 overflow-y-auto rounded-lg border border-gray-200 bg-gray-900 text-xs font-mono">
+            <div
+              v-for="log in message.debugLogs"
+              :key="log.id"
+              class="px-3 py-1.5 border-b border-gray-800 last:border-b-0"
+              :class="{
+                'text-blue-400': log.type === 'tool_call',
+                'text-green-400': log.type === 'tool_result' || log.type === 'subagent_complete',
+                'text-purple-400': log.type === 'subagent_start',
+                'text-teal-400': log.type === 'intent_analysis',
+                'text-yellow-400': log.type === 'evaluation',
+                'text-orange-400': log.type === 'todo_update',
+                'text-indigo-400': log.type === 'plan_created',
+                'text-cyan-400': log.type === 'agent_thinking' || log.type === 'agent_state',
+              }"
+            >
+              <span class="text-gray-500">[{{ log.elapsed?.toFixed(1) || '0.0' }}s]</span>
+
+              <!-- Plan Created -->
+              <template v-if="log.type === 'plan_created'">
+                <span class="ml-2">📝 계획 수립:</span>
+                <span class="ml-1">{{ (log.data.todos as unknown[])?.length || 0 }}단계</span>
+              </template>
+
+              <!-- Intent Analysis -->
+              <template v-else-if="log.type === 'intent_analysis'">
+                <span class="ml-2">🎯 의도 분석:</span>
+                <span class="ml-1">{{ log.data.intent_type }}, 복잡도 {{ log.data.complexity }}</span>
+              </template>
+
+              <!-- SubAgent Start -->
+              <template v-else-if="log.type === 'subagent_start'">
+                <span class="ml-2">🚀 시작:</span>
+                <span class="ml-1 font-bold">{{ formatSubagentName(log.data.subagent as string) }}</span>
+              </template>
+
+              <!-- SubAgent Complete -->
+              <template v-else-if="log.type === 'subagent_complete'">
+                <span class="ml-2">✅ 완료:</span>
+                <span class="ml-1">{{ formatSubagentName(log.data.subagent as string) }}</span>
+              </template>
+
+              <!-- Tool Call -->
+              <template v-else-if="log.type === 'tool_call'">
+                <template v-if="log.data.tool === 'task'">
+                  <span class="ml-2">🔧 SubAgent 호출:</span>
+                  <span class="ml-1 font-bold">{{ formatSubagentName((log.data.args as Record<string, unknown>)?.subagent_type as string) }}</span>
+                </template>
+                <template v-else-if="log.data.tool === 'write_todos'">
+                  <span class="ml-2">📋 계획 작성 중...</span>
+                </template>
+                <template v-else-if="log.data.tool === 'analyze_intent'">
+                  <span class="ml-2">🔍 의도 분석 중...</span>
+                </template>
+                <template v-else-if="log.data.tool === 'evaluate_result'">
+                  <span class="ml-2">📊 결과 평가 중...</span>
+                </template>
+                <template v-else-if="log.data.tool === 'search_glossary'">
+                  <span class="ml-2">🔍 도메인 검색</span>
+                </template>
+                <template v-else-if="log.data.tool === 'sql_query'">
+                  <span class="ml-2">💾 SQL 실행</span>
+                </template>
+                <template v-else-if="log.data.tool === 'visualize'">
+                  <span class="ml-2">📊 시각화 생성</span>
+                </template>
+                <template v-else-if="log.data.tool === 'python_analysis'">
+                  <span class="ml-2">🐍 Python 분석</span>
+                </template>
+                <template v-else-if="log.data.tool === 'ask_user'">
+                  <span class="ml-2">❓ 사용자 질문</span>
+                </template>
+                <template v-else>
+                  <span class="ml-2">🔧 {{ log.data.tool }}</span>
+                </template>
+              </template>
+
+              <!-- Agent Thinking (Main Agent 결정 시간) -->
+              <template v-else-if="log.type === 'agent_thinking'">
+                <span class="ml-2">🤔 {{ (log.data as Record<string, unknown>).message }}</span>
+              </template>
+
+              <!-- Agent State (Main Agent 상태 변화) -->
+              <template v-else-if="log.type === 'agent_state'">
+                <template v-if="(log.data as Record<string, unknown>).node === 'model'">
+                  <span class="ml-2">🧠 Main Agent 처리 중...</span>
+                </template>
+                <template v-else-if="(log.data as Record<string, unknown>).node === 'tools'">
+                  <span class="ml-2">⚙️ 도구 실행 중...</span>
+                </template>
+                <template v-else>
+                  <span class="ml-2">⚙️ {{ (log.data as Record<string, unknown>).message }}</span>
+                </template>
+              </template>
+
+              <!-- Tool Result -->
+              <template v-else-if="log.type === 'tool_result'">
+                <span class="ml-2">✅ {{ log.data.tool }}:</span>
+                <span class="ml-1 text-gray-400">{{ log.data.summary }}</span>
+              </template>
+
+              <!-- Todo Update -->
+              <template v-else-if="log.type === 'todo_update'">
+                <span class="ml-2">📋 작업:</span>
+                <span class="ml-1">{{ log.data.status === 'in_progress' ? '시작' : log.data.status === 'completed' ? '완료' : log.data.status }}</span>
+                <span v-if="log.data.elapsed_seconds" class="ml-1 text-gray-500">({{ log.data.elapsed_seconds }}초)</span>
+              </template>
+
+              <!-- Evaluation -->
+              <template v-else-if="log.type === 'evaluation'">
+                <span class="ml-2">📊 평가:</span>
+                <span class="ml-1">품질 {{ ((log.data.quality_score as number) * 100).toFixed(0) }}%</span>
+                <span v-if="log.data.is_complete" class="ml-1 text-green-400">✓ 완료</span>
+              </template>
+
+              <!-- Default -->
+              <template v-else>
+                <span class="ml-2">{{ log.type }}:</span>
+                <span class="ml-1">{{ formatLogArgs(log.data) }}</span>
+              </template>
+            </div>
+          </div>
+        </details>
       </template>
 
-      <!-- Progress 표시 (처리 중 및 완료 후) -->
-      <template v-if="shouldShowProgress">
-        <!-- todos가 있으면 DeepAgentProgress 표시 -->
+      <!-- 실시간 진행 상태 표시 (처리 중일 때 항상 표시) -->
+      <div v-if="deepChatStore.isProcessing && !isPlanApproval" class="w-full my-3 scroll-target">
+        <!-- 현재 작업 상태 표시 (항상) -->
+        <div class="flex items-center gap-3 px-4 py-3 bg-gradient-to-r from-indigo-50 to-purple-50 rounded-lg border border-indigo-100">
+          <!-- 스피너 -->
+          <div class="flex-shrink-0">
+            <svg class="w-5 h-5 text-indigo-600 animate-spin" fill="none" viewBox="0 0 24 24">
+              <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+              <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
+            </svg>
+          </div>
+          <!-- 현재 작업 메시지 -->
+          <span class="text-sm font-medium text-indigo-900">{{ currentStepMessage }}</span>
+        </div>
+
+        <!-- Todos 체크리스트 (있을 경우) -->
         <DeepAgentProgress
           v-if="deepChatStore.todos.length > 0"
           :todos="deepChatStore.todos"
           :currentPlan="deepChatStore.currentPlan"
           :progress="deepChatStore.todoProgress"
           :collapsible="true"
-          :defaultExpanded="!isProgressComplete"
-          :isComplete="isProgressComplete"
+          :defaultExpanded="true"
+          :isComplete="false"
+          class="mt-2"
+        />
+      </div>
+
+      <!-- Progress 표시: 완료 후 (메시지에 아직 저장되지 않은 경우) -->
+      <template v-if="shouldShowCompletedProgress">
+        <DeepAgentProgress
+          :todos="deepChatStore.todos"
+          :currentPlan="deepChatStore.currentPlan"
+          :progress="deepChatStore.todoProgress"
+          :collapsible="true"
+          :defaultExpanded="false"
+          :isComplete="true"
           class="w-full my-3 scroll-target"
         />
-
-        <!-- todos가 없으면 StepProgress 직접 표시 (처리 중일 때만) -->
-        <div v-else-if="deepChatStore.isProcessing" class="w-full bg-white rounded-lg border border-gray-200 shadow-sm p-4 my-3 scroll-target">
-          <div class="flex items-center gap-3">
-            <!-- 진행 중 아이콘: 배경만 펄스 -->
-            <div class="flex items-center justify-center w-8 h-8 bg-indigo-100 rounded-lg animate-pulse">
-              <svg class="w-5 h-5 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
-              </svg>
-            </div>
-            <div class="flex-1">
-              <h3 class="text-sm font-semibold text-gray-900">실행 중</h3>
-              <p class="text-xs text-gray-500">{{ currentStepMessage }}</p>
-            </div>
-          </div>
-
-          <!-- Step Progress 리스트 -->
-          <div v-if="deepChatStore.stepProgress.length > 0" class="mt-3 space-y-2">
-            <div
-              v-for="step in deepChatStore.stepProgress"
-              :key="step.node"
-              class="flex items-center gap-2 text-sm"
-            >
-              <!-- 완료 -->
-              <svg v-if="step.status === 'completed'" class="w-4 h-4 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
-              </svg>
-              <!-- 진행 중 -->
-              <svg v-else-if="step.status === 'running'" class="w-4 h-4 text-blue-500 animate-spin" fill="none" viewBox="0 0 24 24">
-                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
-              </svg>
-              <!-- 대기 중 -->
-              <svg v-else class="w-4 h-4 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="2" />
-              </svg>
-              <span :class="{
-                'text-gray-900': step.status === 'running',
-                'text-gray-600': step.status === 'completed',
-                'text-gray-400': step.status === 'pending'
-              }">
-                {{ step.message || step.node }}
-              </span>
-            </div>
-          </div>
-        </div>
       </template>
 
       <!-- Plan Approval Panel -->
@@ -463,5 +799,24 @@ onMounted(() => {
 
 .scroll-target {
   scroll-margin-bottom: 20px;
+}
+
+/* SQL/Python/Debug details 접힘 스타일 */
+.sql-details summary,
+.python-details summary,
+.debug-details summary {
+  list-style: none;
+}
+
+.sql-details summary::-webkit-details-marker,
+.python-details summary::-webkit-details-marker,
+.debug-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.sql-details[open] .details-arrow,
+.python-details[open] .details-arrow,
+.debug-details[open] .details-arrow {
+  transform: rotate(90deg);
 }
 </style>

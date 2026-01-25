@@ -47,6 +47,77 @@ def safe_print(msg: str) -> None:
         print(msg.encode('ascii', errors='replace').decode('ascii'))
 
 
+def _should_visualize(
+    data: List[Dict[str, Any]],
+    columns: List[str],
+    user_query: str
+) -> bool:
+    """
+    데이터가 차트로 시각화하기 적합한지 판단합니다.
+
+    Returns:
+        bool: True if chart visualization is appropriate, False otherwise
+    """
+    # 1. 데이터 부족: 차트 불가 (2행 미만)
+    if len(data) < 2:
+        safe_print(f"[VIZ-V2] _should_visualize: False (data rows={len(data)} < 2)")
+        return False
+
+    # 2. 컬럼 타입 분석
+    sample = data[0] if data else {}
+    numeric_cols = []
+    for col in columns:
+        val = sample.get(col)
+        if isinstance(val, (int, float)):
+            numeric_cols.append(col)
+        elif isinstance(val, str):
+            # 문자열이지만 숫자로 파싱 가능한 경우
+            try:
+                float(val)
+                numeric_cols.append(col)
+            except (ValueError, TypeError):
+                pass
+
+    if len(numeric_cols) == 0:
+        safe_print(f"[VIZ-V2] _should_visualize: False (no numeric columns)")
+        return False
+
+    # 3. 명시적 테이블 요청
+    table_keywords = ['목록', '리스트', 'list', '표로', '테이블', '상세']
+    query_lower = user_query.lower()
+    if any(kw in query_lower for kw in table_keywords):
+        safe_print(f"[VIZ-V2] _should_visualize: False (explicit table request)")
+        return False
+
+    # 4. 시각화 요청 키워드
+    viz_keywords = ['추이', '변화', '비교', '분포', '그래프', '차트', '시각화', '트렌드', '경향']
+    if any(kw in query_lower for kw in viz_keywords):
+        safe_print(f"[VIZ-V2] _should_visualize: True (explicit viz request)")
+        return True
+
+    # 5. 기본 휴리스틱
+    # 5a. 시계열 패턴 (날짜/월/년 컬럼 있음)
+    time_patterns = ['년', 'year', '월', 'month', '분기', 'quarter', '일', 'day', 'date', '기간', 'period']
+    has_time_column = any(
+        any(pattern in col.lower() for pattern in time_patterns)
+        for col in columns
+    )
+
+    # 5b. 비교 패턴 (카테고리 + 수치) - 데이터 행이 적당히 있어야 함
+    has_comparison_pattern = (
+        len(columns) >= 2 and
+        len(numeric_cols) >= 1 and
+        2 <= len(data) <= 50  # 너무 많으면 테이블이 더 적합
+    )
+
+    if has_time_column or has_comparison_pattern:
+        safe_print(f"[VIZ-V2] _should_visualize: True (heuristic: time={has_time_column}, comparison={has_comparison_pattern})")
+        return True
+
+    safe_print(f"[VIZ-V2] _should_visualize: False (no pattern detected)")
+    return False
+
+
 def _detect_one_to_one_columns(
     data: List[Dict[str, Any]],
     columns: List[str],
@@ -429,6 +500,8 @@ async def run_viz_expert_v2(
     columns: List[str],
     user_preference: Optional[str] = None,
     llm_model: Optional[str] = None,
+    x_column: Optional[str] = None,
+    y_column: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Viz Expert V2 SubAgent 실행.
@@ -446,6 +519,8 @@ async def run_viz_expert_v2(
         columns: 결과 컬럼 목록
         user_preference: 사용자 선호 차트 타입
         llm_model: 사용할 LLM 모델
+        x_column: 오케스트레이터가 지정한 X축 컬럼 (scatter 차트용)
+        y_column: 오케스트레이터가 지정한 Y축 컬럼 (scatter 차트용)
 
     Returns:
         Dict with chart_type, chart_config, group_column, grouping_applied, etc.
@@ -469,6 +544,21 @@ async def run_viz_expert_v2(
             "data_analysis": {},
             "grouping_applied": False,
             "execution_time_ms": int((time.time() - start_time) * 1000),
+        }
+
+    # 차트 적합성 판단 - 불필요하면 LLM 호출 없이 table 반환
+    if not _should_visualize(data, columns, user_query):
+        execution_time_ms = int((time.time() - start_time) * 1000)
+        chart_title = user_query[:22] + "..." if len(user_query) > 25 else user_query
+        return {
+            "chart_type": "table",
+            "chart_config": {},  # 빈 config - 프론트엔드에서 테이블만 표시
+            "chart_title": chart_title,
+            "group_column": None,
+            "recommendation_reason": "데이터가 차트보다 테이블에 더 적합합니다",
+            "data_analysis": {},
+            "grouping_applied": False,
+            "execution_time_ms": execution_time_ms,
         }
 
     try:
@@ -518,7 +608,24 @@ async def run_viz_expert_v2(
             chart_type = user_preference
             safe_print(f"[VIZ-V2] Using user preference: {chart_type}")
 
-        # Step 2: 차트 설정 생성 (휴리스틱)
+        # Step 2: scatter 차트에서 명시적 축 컬럼 처리
+        # 오케스트레이터가 x_column, y_column을 지정한 경우 컬럼 순서 재조정
+        if chart_type == "scatter" and x_column and y_column:
+            safe_print(f"[VIZ-V2] Scatter chart with explicit axes: x={x_column}, y={y_column}")
+            # 컬럼 순서 재조정: x_column, y_column 순서로 앞에 배치
+            new_columns = []
+            if x_column in columns:
+                new_columns.append(x_column)
+            if y_column in columns:
+                new_columns.append(y_column)
+            # 나머지 컬럼 추가
+            for col in columns:
+                if col not in new_columns:
+                    new_columns.append(col)
+            columns = new_columns
+            safe_print(f"[VIZ-V2] Reordered columns for scatter: {columns}")
+
+        # Step 3: 차트 설정 생성 (휴리스틱)
         grouping_info = {"group_column": group_column} if group_column else None
 
         # Step 3: 제목 생성 (LLM Call #2, 긴 질문만)
