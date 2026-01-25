@@ -10,7 +10,6 @@ import { ref, watch, nextTick, onMounted, computed } from 'vue'
 import ChatInput from '@/components/ChatInput.vue'
 import ChatMessage from '@/components/ChatMessage.vue'
 import ResultViewer from '@/components/ResultViewer.vue'
-import DeepAgentProgress from '@/components/deep/DeepAgentProgress.vue'
 import PlanApprovalPanel from '@/components/deep/PlanApprovalPanel.vue'
 import SQLApprovalDialog from '@/components/deep/SQLApprovalDialog.vue'
 import { useDeepChatStore, AVAILABLE_MODELS } from '@/stores/deepChat'
@@ -45,17 +44,7 @@ const scrollToBottom = (smooth = true) => {
 
 // Watchers
 watch(() => deepChatStore.messages.length, () => scrollToBottom())
-watch(() => deepChatStore.todos.length, () => scrollToBottom())
 watch(() => deepChatStore.currentPhase, () => scrollToBottom())
-// Todo 상태 변경 시에도 스크롤 (실시간 진행 상황 보기)
-watch(
-  () => deepChatStore.todos.map(t => t.status).join(','),
-  () => {
-    if (deepChatStore.isProcessing) {
-      scrollToBottom()
-    }
-  }
-)
 
 // Handlers
 const handleSendMessage = async (message: string) => {
@@ -104,43 +93,6 @@ const isPlanApproval = computed(() =>
   deepChatStore.isWaitingForApproval && deepChatStore.approvalRequest?.type === 'plan'
 )
 
-// Progress 표시 여부 - 처리 중일 때 실시간 progress 표시
-const shouldShowProgress = computed(() => {
-  const isNotWaitingPlan = !isPlanApproval.value
-  const isProcessing = deepChatStore.isProcessing
-  const hasTodos = deepChatStore.todos.length > 0
-
-  // 처리 중이고 todos가 있는 경우 실시간 progress 표시
-  return isNotWaitingPlan && isProcessing && hasTodos
-})
-
-// 현재 progress가 완료 상태인지
-const isProgressComplete = computed(() => {
-  return !deepChatStore.isProcessing && deepChatStore.todos.length > 0
-})
-
-// 완료된 progress를 표시해야 하는지 - 처리 완료 후 메시지에 저장되기 전까지 표시
-const shouldShowCompletedProgress = computed(() => {
-  // 처리 중이면 표시 안함 (shouldShowProgress가 담당)
-  if (deepChatStore.isProcessing) return false
-
-  // todos가 없으면 표시 안함
-  if (deepChatStore.todos.length === 0) return false
-
-  // 마지막 메시지가 이미 이 todos를 가지고 있으면 표시 안함 (중복 방지)
-  const messages = deepChatStore.messages
-  if (messages.length > 0) {
-    const lastMessage = messages[messages.length - 1]
-    if (lastMessage.type === 'assistant' && lastMessage.todos && lastMessage.todos.length > 0) {
-      // 이미 메시지에 저장되었으면 표시 안함
-      return false
-    }
-  }
-
-  // 처리 완료되고 todos가 있지만 아직 메시지에 저장 안됐으면 표시
-  return true
-})
-
 // 현재 진행 중인 step 메시지
 const currentStepMessage = computed(() => {
   // 1. SubAgent가 실행 중이면 우선 표시
@@ -170,74 +122,6 @@ const currentStepMessage = computed(() => {
   }
   return phaseMessages[deepChatStore.currentPhase] || '처리 중...'
 })
-
-// 사용자 메시지 다음의 어시스턴트 메시지 찾기
-const getNextAssistantMessage = (userMessageIndex: number) => {
-  const messages = deepChatStore.messages
-  // 다음 메시지가 assistant인지 확인
-  if (userMessageIndex + 1 < messages.length) {
-    const nextMessage = messages[userMessageIndex + 1]
-    if (nextMessage.type === 'assistant') {
-      console.log(`[DeepChatView] getNextAssistantMessage(${userMessageIndex}) - found assistant, todos:`, nextMessage.todos?.length || 0)
-      return nextMessage
-    }
-  }
-  console.log(`[DeepChatView] getNextAssistantMessage(${userMessageIndex}) - not found`)
-  return null
-}
-
-// 메시지에 저장된 todos 확인 (디버깅용 computed)
-const lastMessageTodos = computed(() => {
-  const messages = deepChatStore.messages
-  if (messages.length > 0) {
-    const lastMsg = messages[messages.length - 1]
-    if (lastMsg.type === 'assistant') {
-      return lastMsg.todos?.length || 0
-    }
-  }
-  return -1  // assistant 메시지가 아님
-})
-
-// 디버깅: 메시지와 todos 상태 모니터링
-watch(
-  () => deepChatStore.messages.length,
-  (newLen) => {
-    if (newLen > 0) {
-      const lastMsg = deepChatStore.messages[newLen - 1]
-      console.log('[DeepChatView] messages changed, count:', newLen)
-      console.log('[DeepChatView] last message type:', lastMsg.type, 'todos:', lastMsg.todos?.length || 0)
-    }
-  }
-)
-
-// 디버깅: isProcessing 상태 모니터링
-watch(
-  () => deepChatStore.isProcessing,
-  (isProcessing) => {
-    console.log('[DeepChatView] isProcessing changed:', isProcessing)
-    console.log('[DeepChatView] shouldShowProgress:', shouldShowProgress.value)
-    console.log('[DeepChatView] shouldShowCompletedProgress:', shouldShowCompletedProgress.value)
-    console.log('[DeepChatView] store todos.length:', deepChatStore.todos.length)
-    console.log('[DeepChatView] lastMessageTodos:', lastMessageTodos.value)
-  }
-)
-
-// 디버깅: messages 변경 시 todos 상태 확인
-watch(
-  () => deepChatStore.messages,
-  (messages) => {
-    if (messages.length > 0) {
-      const lastMsg = messages[messages.length - 1]
-      console.log('[DeepChatView] messages deep watch - last message:', {
-        type: lastMsg.type,
-        todosCount: lastMsg.todos?.length || 0,
-        hasTodos: !!lastMsg.todos,
-        todosDetails: lastMsg.todos?.slice(0, 2).map(t => ({ id: t.id, status: t.status }))
-      })
-    }
-  },
-  { deep: true }
-)
 
 // 로그 인자를 간결하게 포맷
 const formatLogArgs = (args: unknown): string => {
@@ -384,29 +268,6 @@ onMounted(() => {
           :content="message.content"
           :timestamp="message.timestamp"
         />
-
-        <!-- 사용자 메시지 바로 아래: 실행계획 (완료된 메시지의 경우) -->
-        <template v-if="message.type === 'user'">
-          <!-- 다음 메시지가 assistant이고 todos가 있는 경우 실행계획 표시 -->
-          <DeepAgentProgress
-            v-if="getNextAssistantMessage(index)?.todos?.length"
-            :todos="getNextAssistantMessage(index)!.todos!"
-            :currentPlan="''"
-            :progress="{
-              total: getNextAssistantMessage(index)!.todos!.length,
-              completed: getNextAssistantMessage(index)!.todos!.filter(t => t.status === 'completed').length,
-              inProgress: getNextAssistantMessage(index)!.todos!.filter(t => t.status === 'in_progress').length,
-              pending: getNextAssistantMessage(index)!.todos!.filter(t => t.status === 'pending').length,
-              percent: getNextAssistantMessage(index)!.todos!.length > 0
-                ? Math.round(getNextAssistantMessage(index)!.todos!.filter(t => t.status === 'completed').length / getNextAssistantMessage(index)!.todos!.length * 100)
-                : 0,
-            }"
-            :collapsible="true"
-            :defaultExpanded="false"
-            :isComplete="true"
-            class="w-full my-3"
-          />
-        </template>
 
         <!-- 어시스턴트 메시지 -->
         <ChatMessage
@@ -683,32 +544,7 @@ onMounted(() => {
           <!-- 현재 작업 메시지 -->
           <span class="text-sm font-medium text-indigo-900">{{ currentStepMessage }}</span>
         </div>
-
-        <!-- Todos 체크리스트 (있을 경우) -->
-        <DeepAgentProgress
-          v-if="deepChatStore.todos.length > 0"
-          :todos="deepChatStore.todos"
-          :currentPlan="deepChatStore.currentPlan"
-          :progress="deepChatStore.todoProgress"
-          :collapsible="true"
-          :defaultExpanded="true"
-          :isComplete="false"
-          class="mt-2"
-        />
       </div>
-
-      <!-- Progress 표시: 완료 후 (메시지에 아직 저장되지 않은 경우) -->
-      <template v-if="shouldShowCompletedProgress">
-        <DeepAgentProgress
-          :todos="deepChatStore.todos"
-          :currentPlan="deepChatStore.currentPlan"
-          :progress="deepChatStore.todoProgress"
-          :collapsible="true"
-          :defaultExpanded="false"
-          :isComplete="true"
-          class="w-full my-3 scroll-target"
-        />
-      </template>
 
       <!-- Plan Approval Panel -->
       <div v-if="isPlanApproval" class="max-w-2xl mx-auto scroll-target">
